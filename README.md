@@ -12,6 +12,7 @@ npm install
 npm run dev      # https://<ip-du-pc>:5173 depuis le téléphone (certificat auto-signé à accepter)
 npm test         # tests Vitest de la DSP
 npm run build    # dist/
+npm run e2e      # Playwright sur dist/ : faux micro qui joue des coups de fût, écran 412 × 780
 ```
 
 Le micro exige HTTPS (ou `localhost`). En prod, GitHub Pages (workflow `.github/workflows/pages.yml`) déploie à chaque push sur `main`.
@@ -29,7 +30,14 @@ src/dsp/          module pur, sans DOM, testé
   ranges.ts       plages de recherche par fût (valeurs à ajuster)
   cents.ts        cents, noms de notes
   synthDrum.ts    coup de fût synthétique (tests)
-tests/            Vitest
+src/audio/
+  mic.ts          accès micro (contraintes, repli, erreurs), Bluetooth
+  capture.worklet.ts  AudioWorklet : transmet les échantillons bruts au worker
+  dsp.worker.ts   Web Worker : tout le pipeline de mesure
+  engine.ts       micro → AnalyserNode (affichage) + worklet → worker (mesure)
+src/components/   cents-mètre LED, schéma des tirants, spectrogramme, panneau du fût, pas à pas
+src/lib/          préférences et presets (localStorage), aide micro, Wake Lock
+tests/            Vitest (dsp.test.ts), Playwright (e2e/)
 ```
 
 Choix techniques et leçons reprises de Holy Pitch! : voir `CLAUDE.md`.

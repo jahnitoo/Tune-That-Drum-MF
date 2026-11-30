@@ -1,7 +1,7 @@
 {
   "name": "tune-that-drum-mf",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "Tune That Drum MF : accordeur de batterie (center pitch / lug pitch) au micro",
   "scripts": {
@@ -9,7 +9,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "e2e": "node tests/e2e/e2e.cjs"
   },
   "dependencies": {
     "react": "^18.3.1",

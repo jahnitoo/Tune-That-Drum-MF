@@ -73,6 +73,11 @@ export class HitAnalyzer {
     return this.onset.noiseFloor;
   }
 
+  /** Index de l'attaque en cours d'analyse, null si on attend un coup. */
+  get capturing(): number | null {
+    return this.cap ? this.cap.onsetSample : null;
+  }
+
   /** Nombre d'échantillons de l'extrait à capturer (attente + fenêtre), plafonné à la FFT. */
   private get need(): { skip: number; win: number } {
     const sr = this.cfg.sampleRate;
