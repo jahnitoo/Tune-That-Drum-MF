@@ -12,6 +12,7 @@
 //     (192,5 Hz et 128 Hz).
 // Le fondamental (center pitch) est le même quelle que soit la peau frappée : seuls les lugs diffèrent.
 // Les autres diamètres sont extrapolés en 1/diamètre à partir de ces valeurs (non couverts par le MVP).
+import type { Mode } from "../dsp/detect";
 import type { DrumType } from "../dsp/ranges";
 
 export type Head = "batter" | "reso";
@@ -23,12 +24,21 @@ export interface Targets {
   lug: number;
 }
 
+/** Harmonique de référence : la cible est multipliée par 1, 2 ou 3. */
+export type Harmonic = 1 | 2 | 3;
+export const HARMONICS: Harmonic[] = [1, 2, 3];
+
 export interface Drum {
   type: DrumType;
   diameter: number;
   lugs: number;
   /** Peau en cours d'accordage. */
   head: Head;
+  /**
+   * Harmonique mesurée (H1 = la cible, H2 = ×2, H3 = ×3). À monter quand le micro n'entend pas les
+   * graves (grosse caisse, tom basse). Mémorisée avec chaque fût.
+   */
+  harmonic: Harmonic;
   /** Cibles propres à chaque peau : basculer frappe / résonance ne perd rien. */
   targets: Record<Head, Targets>;
 }
@@ -62,8 +72,6 @@ export const TUNEBOT: Record<DrumType, { diameter: number; center: number; lug: 
   floor: { diameter: 16, center: 73.4, lug: { batter: 128, reso: 128 } },
 };
 
-const round1 = (v: number) => Math.round(v * 10) / 10;
-
 export function defaultTargets(type: DrumType, diameter: number, head: Head): Targets {
   const ref = TUNEBOT[type];
   // Diamètre de référence : valeurs du guide telles quelles. Sinon extrapolation en 1/diamètre.
@@ -77,7 +85,58 @@ export function defaultAllTargets(type: DrumType, diameter: number): Record<Head
 
 export function defaultDrum(type: DrumType = "snare"): Drum {
   const diameter = DEFAULT_DIAMETER[type];
-  return { type, diameter, lugs: defaultLugs(type, diameter), head: "batter", targets: defaultAllTargets(type, diameter) };
+  return { type, diameter, lugs: defaultLugs(type, diameter), head: "batter", harmonic: 1, targets: defaultAllTargets(type, diameter) };
+}
+
+// ---------- Table des fréquences de référence : H1, H2, H3 ----------
+//
+// Ce sont des références THÉORIQUES (cible × 1, × 2, × 3). Les modes d'une peau ne sont pas des multiples
+// exacts du fondamental (≈ 1,59 f, 2,14 f, 2,30 f, 2,65 f) : ce qu'on mesure autour de H2 ou H3 est la
+// composante réellement présente, et l'écart affiché est un écart à cette référence, pas au fondamental.
+
+export const round1 = (v: number) => Math.round(v * 10) / 10;
+
+export interface Harmonics {
+  h1: number;
+  h2: number;
+  h3: number;
+}
+
+/** H1 = référence, H2 = ×2, H3 = ×3 (arrondis au dixième de Hz). */
+export function harmonics(ref: number): Harmonics {
+  return { h1: round1(ref), h2: round1(ref * 2), h3: round1(ref * 3) };
+}
+
+export function harmonicHz(ref: number, h: Harmonic): number {
+  return round1(ref * h);
+}
+
+/** Fréquence de référence (H1) selon le mode et la peau sélectionnés. */
+export function refFor(drum: Drum, mode: Mode, head: Head = drum.head): number {
+  return mode === "center" ? drum.targets[head].center : drum.targets[head].lug;
+}
+
+/** Fréquence visée : référence × harmonique choisie. */
+export function targetFor(drum: Drum, mode: Mode): number {
+  return harmonicHz(refFor(drum, mode), drum.harmonic);
+}
+
+export type TableKey = "centerBatter" | "centerReso" | "lugBatter" | "lugReso";
+
+export interface TableRow extends Harmonics {
+  key: TableKey;
+  label: string;
+}
+
+/** Les quatre références d'un fût (center frappe, center réso, lug frappe, lug réso), chacune en H1 / H2 / H3. */
+export function frequencyTable(drum: Drum): TableRow[] {
+  const rows: [TableKey, string, number][] = [
+    ["centerBatter", "Center frappe", drum.targets.batter.center],
+    ["centerReso", "Center réso", drum.targets.reso.center],
+    ["lugBatter", "Lug frappe", drum.targets.batter.lug],
+    ["lugReso", "Lug réso", drum.targets.reso.lug],
+  ];
+  return rows.map(([key, label, ref]) => ({ key, label, ...harmonics(ref) }));
 }
 
 /** "164.8" ou "61" : une décimale seulement si utile. */

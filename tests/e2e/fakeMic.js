@@ -1,6 +1,7 @@
 // Faux micro injecté avant le chargement de la page : getUserMedia renvoie un flux Web Audio
 // qui joue un coup de fût synthétique (modes de membrane + burst d'attaque) toutes les 1,5 s,
-// sur fond de léger bruit. La fréquence se change en direct via window.__fakeF0.
+// sur fond de léger bruit. La fréquence se change en direct via window.__fakeF0 ; window.__fakeSeq
+// (tableau de fréquences) impose les prochains coups un par un, avant de revenir à __fakeF0.
 (() => {
   window.__fakeF0 = window.__fakeF0 || 200;
   window.__fakeHits = 0;
@@ -29,7 +30,7 @@
     ns.connect(dest);
     ns.start();
     const hit = () => {
-      const f0 = window.__fakeF0;
+      const f0 = window.__fakeSeq && window.__fakeSeq.length ? window.__fakeSeq.shift() : window.__fakeF0;
       const b = ctx.createBuffer(1, sr, sr);
       const d = b.getChannelData(0);
       const ph = MODES.map(() => Math.random() * 6.283);

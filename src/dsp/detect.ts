@@ -20,6 +20,12 @@ export interface DetectOptions {
   fMax: number;
   /** Taille de FFT (zéro-padding). 65536 par défaut. */
   fftSize?: number;
+  /**
+   * Bande passante du filtrage appliqué en amont (HPF / LPF), null = signal brut. Le détecteur en tient
+   * compte : le plancher de bruit n'est estimé que dans la bande, et le bonus du mode 1,1 n'est exigé
+   * que s'il tombe dans la bande.
+   */
+  band?: { hpf: number; lpf: number } | null;
 }
 
 export interface Detection {
@@ -49,7 +55,8 @@ export function analyzeDecay(x: Float32Array, o: DetectOptions): Detection {
   const fftSize = o.fftSize ?? 65536;
   const full = spectrumDb(x, o.sampleRate, fftSize);
   // On cherche les pics jusqu'à 1,7·fMax pour pouvoir vérifier la présence du mode 1,1.
-  const upper = Math.min(o.sampleRate / 2 - 1, o.fMax * 1.7);
+  let upper = Math.min(o.sampleRate / 2 - 1, o.fMax * 1.7);
+  if (o.band) upper = Math.min(upper, o.band.lpf);
   const all = findPeaks(full, o.fMin, upper);
   const inRange = all.filter((p) => p.freq >= o.fMin && p.freq <= o.fMax && p.prominence >= MIN_PROMINENCE);
   if (!inRange.length) return { freq: null, confidence: 0, reason: "aucun pic dans la plage", peaks: [] };
@@ -88,6 +95,9 @@ export function analyzeDecay(x: Float32Array, o: DetectOptions): Detection {
 
   // Signature d'une peau : un vrai pic vers 1,59f (±3 %), nettement au-dessus du plancher
   // (le bruit de fond produit toujours de petits maxima locaux, ils ne comptent pas).
+  // Avec filtrage, un partenaire situé au-delà de la coupure haute est atténué : le critère n'est alors
+  // pas applicable (et non « absent »), son poids est redistribué.
+  const partnerApplicable = !o.band || chosen.freq * MODE_11 <= o.band.lpf * 0.9;
   const partner = all.some(
     (p) =>
       p.prominence >= MIN_PROMINENCE &&
@@ -97,6 +107,7 @@ export function analyzeDecay(x: Float32Array, o: DetectOptions): Detection {
   );
 
   let confidence = 0.35 * promScore(chosen) + 0.25 * snrScore(chosen) + 0.25 * (isPersistent ? 1 : 0) + 0.15 * (partner ? 1 : 0);
+  if (!partnerApplicable) confidence /= 0.85;
   if (!isPersistent) confidence *= 0.6;
   return {
     freq: chosen.freq,

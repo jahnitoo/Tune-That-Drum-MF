@@ -16,18 +16,26 @@ Projet frère et référence de look and feel / code micro / mobile : https://gi
 - `getUserMedia` dans le geste utilisateur, `AudioContext({ latencyHint: "interactive" })` + `resume()`.
 - Graphe : source → AnalyserNode (affichage spectrogramme uniquement) et source → AudioWorklet `capture` (échantillons bruts).
 - Le worklet ne fait rien de lourd : il pousse des blocs de 128 échantillons, regroupés, vers un Web Worker via un `MessagePort` dédié (transféré au worklet et au worker, le thread de rendu n'est pas sur le chemin).
-- Le worker fait tout le pipeline : onset, attente post-attaque, fenêtre de decay, FFT 65536, pics, sélection, confiance. Il renvoie un résultat (ou un rejet) au thread principal.
+- Le worker fait tout le pipeline : filtres HPF/LPF, onset, attente post-attaque, fenêtre de decay, FFT 65536, pics, sélection, confiance. Il renvoie un résultat (ou un rejet) par frappe au thread principal ; la stabilisation sur plusieurs frappes et le cycle autonome vivent côté interface (`MeasureCycle`, pur).
 - `src/dsp/` est pur (aucun DOM, aucune API Web Audio) et testé par Vitest.
 
+## Principe produit
+Instrument de mesure autonome, pas un assistant qui impose un parcours : aucune supposition sur le tirant frappé, aucun ordre imposé, aucun état « tirant suivant ». Chaque mesure est indépendante.
+
 ## Algorithme (src/dsp)
-Peau non harmonique : modes ≈ f, 1,59f, 2,14f, 2,30f, 2,65f. L'attaque est large bande, le fondamental est ce qui tient le plus longtemps.
+Peau non harmonique : modes ≈ f, 1,59f, 2,14f, 2,30f, 2,65f. L'attaque est large bande, le fondamental est ce qui tient le plus longtemps. Les harmoniques H2 / H3 (cible ×2, ×3) sont des RÉFÉRENCES THÉORIQUES : les modes d'une peau ne sont pas des multiples exacts, on affiche toujours la fréquence réellement mesurée et l'écart à la référence.
+0. Harmonique : H1 | H2 | H3 par fût (mémorisé avec le fût). La plage de recherche est centrée sur cible × H (±1 oct. en center, ±0,7 en lug pour H1 ; ±0,6 oct. pour H2/H3). Pour monter quand le micro n'entend pas les graves (grosse caisse, tom basse).
+0 bis. Filtrage : HPF + LPF Butterworth ordre 4 (`dsp/filter.ts`), appliqués au flux AVANT onset et analyse. Coupures = plage × 0,8 et × 1,25, calculées par `analysisPlan` (fût, mode, cible, harmonique). Mode « Aucun » = signal brut, pour diagnostiquer. Le spectrogramme affiche toujours le signal brut, les zones coupées sont assombries.
 1. Onset : saut de RMS au-dessus d'un seuil adaptatif (bruit de fond suivi en continu), période réfractaire (cf. `OnsetDetector` de Holy Pitch!).
 2. Ignorer 40 ms après l'onset (réglable).
 3. Fenêtre de 250 à 400 ms, Hann, zero-padding à 65536.
 4. Pics dans une plage dépendant du type de fût et du diamètre.
 5. Raffinement sub-bin : interpolation parabolique sur la magnitude en log (objectif ±1 cent).
 6. Center pitch : pic le plus bas avec prominence suffisante ET persistant (présent dans la sous-fenêtre tardive) ; bonus de confiance si pic vers 1,59f. Lug pitch : pic dominant de la plage.
-7. Confiance faible → pas de mise à jour. Sinon la mesure reste figée jusqu'au coup suivant.
+   La période réfractaire couvre toute la capture (attente + fenêtre + marge) : chaque frappe est identifiée une seule fois.
+7. Confiance faible → la frappe est rejetée (elle ne compte pas).
+8. Stabilisation (`dsp/stabilizer.ts`) : on n'affiche jamais une frappe isolée. Plus grand groupe de frappes à ±tol de leur médiane (défaut : 5 frappes, ±2 %, réglables), les autres sont des valeurs aberrantes ; la valeur affichée est la médiane du groupe.
+9. Cycle autonome (`dsp/cycle.ts`) : acquisition → valeur figée 3 s (les frappes pendant ces 3 s sont ignorées, y compris celles dont le résultat arrive après : on compare l'instant du coup) → valeur effacée, acquisition purgée, retour en attente. Les préférences sont conservées. Frappes de plus de 20 s oubliées. Tout changement de fût / peau / mode / harmonique / cible / filtre / seuil purge l'acquisition.
 - cents = 1200 · log2(f / cible).
 - Latence : on mesure le signal lui-même, aucune compensation de latence entrée/sortie. Seul compte le délai d'affichage (onset → résultat), mesuré et affiché en mode debug, cible < 500 ms.
 
@@ -41,16 +49,19 @@ Peau non harmonique : modes ≈ f, 1,59f, 2,14f, 2,30f, 2,65f. L'attaque est lar
 ### Écran
 - Wake Lock demandé seulement quand le micro écoute, relâché à l'arrêt, re-demandé sur `visibilitychange`. Option "Garder l'écran allumé" cochée par défaut, état affiché en direct. Rappel : verrouiller soi-même le téléphone coupe page et micro.
 ### Mobile / stabilité
-- Écran de référence 412 × 780 px CSS : sélection du fût, mode, fréquence, cents-mètre, schéma des tirants tiennent sans scroller. Vérifié par Playwright à chaque livraison (bas du dernier élément clé ≤ 780).
+- Écran de référence 412 × 780 px CSS : sélection du fût, mode, peau, harmonique, fréquence, cents-mètre, indicateur d'acquisition et spectrogramme tiennent sans scroller. Vérifié par Playwright à chaque livraison (bas du dernier élément clé ≤ 780).
 - Rien ne bouge quand un état change : largeurs fixes pour les boutons à libellé variable, zones réservées à hauteur fixe même vides, griser plutôt que masquer.
 - Curseurs : `SafeSlider` (on attrape la pastille, geste horizontal seulement). Valeurs précises : boutons pas à pas (-10 / -1 / valeur / +1 / +10). Cibles tactiles ≥ 44 px.
 - Classes CSS préfixées par composant (`.meter-…`, `.lugs-…`, `.spectro-…`).
 - Réglages : un bloc par réglage (titre + valeur à droite, contrôle dessous, séparateur), réglages d'affichage en bas.
+- Stabilisation réglable : frappes cohérentes requises (3 à 8, défaut 5), tolérance entre frappes (±1 à ±5 %, défaut ±2 %).
 - Tolérance réglable Souple ±6c / Normal ±3c / Strict ±1,5c, **défaut Souple** (validé). Fenêtre d'analyse 300 ms par défaut, réglable 250–400 ms.
 ### Données
 - Cibles par défaut (MVP, un seul accordage) : batterie rock 22 / 14 / 12 / 16 du guide Tune-Bot (© Overtone Labs 2012, https://tune-bot.com/tunebottuningguide.pdf), détail et références dans `src/lib/presets.ts`. Autres configs et variantes d'accordage seulement une fois le MVP validé sur la vraie batterie. Les anciennes cibles par défaut sont migrées (`defaultsVersion`), jamais celles modifiées par l'utilisateur.
 - localStorage, clés versionnées `drumtuner.prefs.v1`, `drumtuner.presets.v1`. Fusion avec les défauts au chargement et bornage de chaque valeur lue.
-- Écran principal : sélecteur de type de fût à flèches (comme le sélecteur d'exercice de Holy Pitch!) + bouton « Réglages » qui ouvre la config du fût ; dessous, bascules Lug / Center et Frappe / Réso. Chaque type garde sa dernière config (`prefs.drums`), chaque peau ses cibles (`drum.targets.batter|reso`). Les anciennes prefs v0.2.0 (`targetCenter`/`targetLug`) sont reprises comme cibles de frappe.
+- Écran principal : sélecteur de type de fût à flèches (comme le sélecteur d'exercice de Holy Pitch!) + bouton « Réglages » qui ouvre la config du fût ; dessous, bascules Lug / Center et Frappe / Réso, puis H1 | H2 | H3 avec les fréquences. Chaque type garde sa dernière config, harmonique comprise (`prefs.drums`), chaque peau ses cibles (`drum.targets.batter|reso`). Les anciennes prefs v0.2.0 (`targetCenter`/`targetLug`) sont reprises comme cibles de frappe.
+- Table des fréquences (`frequencyTable` dans `presets.ts`) : center frappe, center réso, lug frappe, lug réso, chacune en H1 / H2 / H3, affichée dans le panneau du fût.
+- Plus de schéma des tirants (v0.5.0) : le mode lug est une mesure libre, sans tirant sélectionné ni mémorisé.
 
 ## Look and feel (identique à Holy Pitch!)
 Tokens : `--bg #131820`, `--surface #19212c`, `--surface-2 #1f2937`, `--well #0b0f15`, `--ink #dfe7f0`, `--muted #8494a8`, `--line #263140`, `--accent #ffb03b`, `--accent-ink #1a1205`, `--accent-soft rgba(255,176,59,.14)`, `--voice #46d2ff`, `--good #3ddc84`, `--warn #ffd166`, `--bad #ff5d5d`. Polices Space Grotesk (400–700) et JetBrains Mono (500, 700).

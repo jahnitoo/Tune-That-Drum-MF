@@ -17,6 +17,8 @@ interface Props {
   sampleRate: number;
   target: number | null;
   detected: number | null;
+  /** Bande passante du filtre actif (Hz) : les zones coupées sont assombries. null = pas de filtrage. */
+  band: { hpf: number; lpf: number } | null;
   height: number;
 }
 
@@ -51,11 +53,11 @@ const LUT = infernoLut();
 
 export const xOfFreq = (f: number, w: number) => (Math.log(f / F_MIN) / Math.log(F_MAX / F_MIN)) * w;
 
-export function Spectrogram({ analyser, sampleRate, target, detected, height }: Props) {
+export function Spectrogram({ analyser, sampleRate, target, detected, band, height }: Props) {
   const ref = useRef<HTMLCanvasElement>(null);
   // Les repères changent souvent : lus dans la boucle via une ref, sans relancer l'effet.
-  const marks = useRef({ target, detected });
-  marks.current = { target, detected };
+  const marks = useRef({ target, detected, band });
+  marks.current = { target, detected, band };
 
   useEffect(() => {
     const canvas = ref.current!;
@@ -167,6 +169,16 @@ export function Spectrogram({ analyser, sampleRate, target, detected, height }: 
         ctx.fillStyle = "#8494a8";
         const label = f >= 1000 ? `${f / 1000}k` : String(f);
         ctx.fillText(label, Math.min(W - 10 * dpr, Math.max(10 * dpr, x)), sH + aH / 2);
+      }
+
+      // Zones coupées par les filtres : voile sombre (le spectre affiché reste le signal brut du micro).
+      const b = marks.current.band;
+      if (b) {
+        ctx.fillStyle = "rgba(11, 15, 21, 0.62)";
+        const xl = Math.max(0, Math.min(W, xOfFreq(Math.max(b.hpf, F_MIN), W)));
+        const xh = Math.max(0, Math.min(W, xOfFreq(Math.min(b.lpf, F_MAX), W)));
+        ctx.fillRect(0, 0, xl, H);
+        if (b.lpf < F_MAX) ctx.fillRect(xh, 0, W - xh, H);
       }
 
       // Repères : cible en ambre, détectée en cyan, sur toute la hauteur.

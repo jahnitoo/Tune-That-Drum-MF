@@ -26,8 +26,11 @@ src/dsp/          module pur, sans DOM, testé
   peaks.ts        pics, prominence, interpolation parabolique en log
   detect.ts       choix center / lug, confiance
   onset.ts        détection de coup (seuil adaptatif, période réfractaire)
-  pipeline.ts     flux d'échantillons → coups analysés
-  ranges.ts       plages de recherche par fût (valeurs à ajuster)
+  filter.ts       HPF / LPF Butterworth ordre 4
+  stabilizer.ts   groupe de frappes cohérentes, médiane, valeurs aberrantes
+  cycle.ts        cycle autonome : acquisition, valeur figée 3 s, purge
+  pipeline.ts     flux d'échantillons → filtres → coups analysés
+  ranges.ts       plage de recherche et coupures de filtre par fût, mode, harmonique
   cents.ts        cents, noms de notes
   synthDrum.ts    coup de fût synthétique (tests)
 src/audio/
@@ -35,7 +38,7 @@ src/audio/
   capture.worklet.ts  AudioWorklet : transmet les échantillons bruts au worker
   dsp.worker.ts   Web Worker : tout le pipeline de mesure
   engine.ts       micro → AnalyserNode (affichage) + worklet → worker (mesure)
-src/components/   cents-mètre LED, schéma des tirants, spectrogramme, panneau du fût, pas à pas
+src/components/   cents-mètre LED, acquisition, spectrogramme, panneau du fût, pas à pas
 src/lib/          préférences et presets (localStorage), aide micro, Wake Lock
 tests/            Vitest (dsp.test.ts), Playwright (e2e/)
 ```

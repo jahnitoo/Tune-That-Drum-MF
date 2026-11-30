@@ -3,7 +3,7 @@
 // pour qu'une ancienne valeur hors limites ne casse rien.
 import type { Mode } from "../dsp/detect";
 import { DIAMETER_MAX, DIAMETER_MIN, type DrumType } from "../dsp/ranges";
-import { defaultDrum, defaultTargets, PRESETS_KEY, TYPES, type Drum, type Head, type Targets, type UserPreset } from "./presets";
+import { defaultDrum, defaultTargets, HARMONICS, PRESETS_KEY, TYPES, type Drum, type Harmonic, type Head, type Targets, type UserPreset } from "./presets";
 
 export type Tolerance = "souple" | "normal" | "strict";
 
@@ -22,13 +22,15 @@ export interface Prefs {
   skipMs: number;
   /** Durée de la fenêtre d'analyse (ms). */
   windowMs: number;
-  /** Passer au tirant suivant après chaque mesure en mode lug. */
-  autoAdvance: boolean;
+  /** Filtres HPF / LPF adaptatifs ; faux = signal brut (mode diagnostic). */
+  filter: boolean;
+  /** Frappes cohérentes nécessaires avant d'afficher une fréquence (seuil expérimental : 5). */
+  hitsRequired: number;
+  /** Tolérance entre frappes cohérentes, en % (seuil expérimental : ±2 %). */
+  coherencePct: number;
   keepAwake: boolean;
   deviceId: string;
   debug: boolean;
-  /** Mesures par tirant (Hz), null = pas encore mesuré. */
-  lugFreqs: (number | null)[];
   /** Version des cibles par défaut (2 = guide Tune-Bot). Sert à migrer les anciennes cibles par défaut. */
   defaultsVersion: number;
 }
@@ -42,6 +44,8 @@ export const LIMITS = {
   target: [30, 2000],
   skipMs: [10, 120],
   windowMs: [250, 400],
+  hitsRequired: [3, 8],
+  coherencePct: [1, 5],
 } as const;
 
 export const DEFAULT_PREFS: Prefs = {
@@ -51,11 +55,12 @@ export const DEFAULT_PREFS: Prefs = {
   tolerance: "souple",
   skipMs: 40,
   windowMs: 300,
-  autoAdvance: true,
+  filter: true,
+  hitsRequired: 5,
+  coherencePct: 2,
   keepAwake: true,
   deviceId: "",
   debug: false,
-  lugFreqs: [],
   defaultsVersion: DEFAULTS_VERSION,
 };
 
@@ -98,6 +103,7 @@ export function sanitizeDrum(raw: unknown, forceType?: DrumType, migrate = false
     diameter,
     lugs: num(d.lugs, LIMITS.lugs, def.lugs, true),
     head: oneOf<Head>(d.head, ["batter", "reso"], "batter"),
+    harmonic: (HARMONICS as readonly number[]).includes(d.harmonic as number) ? (d.harmonic as Harmonic) : 1,
     // v0.2.0 stockait une seule paire targetCenter / targetLug : reprise comme cibles de la peau de frappe.
     targets: { batter: targets("batter", { center: d.targetCenter, lug: d.targetLug }), reso: targets("reso") },
   };
@@ -108,10 +114,6 @@ export function sanitizePrefs(raw: unknown): Prefs {
   const d = DEFAULT_PREFS;
   const migrate = !(typeof p.defaultsVersion === "number" && p.defaultsVersion >= DEFAULTS_VERSION);
   const drum = sanitizeDrum(p.drum ?? d.drum, undefined, migrate);
-  const lugFreqs = Array.from({ length: drum.lugs }, (_, i) => {
-    const v = Array.isArray(p.lugFreqs) ? p.lugFreqs[i] : null;
-    return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
-  });
   const rawDrums = (p.drums && typeof p.drums === "object" ? p.drums : {}) as Record<string, unknown>;
   const drums: Partial<Record<DrumType, Drum>> = {};
   for (const t of TYPES) if (rawDrums[t]) drums[t] = sanitizeDrum(rawDrums[t], t, migrate);
@@ -122,11 +124,12 @@ export function sanitizePrefs(raw: unknown): Prefs {
     tolerance: oneOf<Tolerance>(p.tolerance, ["souple", "normal", "strict"], d.tolerance),
     skipMs: num(p.skipMs, LIMITS.skipMs, d.skipMs, true),
     windowMs: num(p.windowMs, LIMITS.windowMs, d.windowMs, true),
-    autoAdvance: bool(p.autoAdvance, d.autoAdvance),
+    filter: bool(p.filter, d.filter),
+    hitsRequired: num(p.hitsRequired, LIMITS.hitsRequired, d.hitsRequired, true),
+    coherencePct: Math.round(num(p.coherencePct, LIMITS.coherencePct, d.coherencePct) * 2) / 2,
     keepAwake: bool(p.keepAwake, d.keepAwake),
     deviceId: typeof p.deviceId === "string" ? p.deviceId : "",
     debug: bool(p.debug, d.debug),
-    lugFreqs,
     defaultsVersion: DEFAULTS_VERSION,
   };
 }

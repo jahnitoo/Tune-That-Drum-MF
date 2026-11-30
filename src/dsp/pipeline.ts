@@ -2,6 +2,7 @@
 // Alimentée par blocs (128 échantillons depuis l'AudioWorklet, ou n'importe quelle taille en test).
 // Tourne dans un Web Worker en production : aucune dépendance au DOM.
 import { analyzeDecay, type Detection, type Mode } from "./detect";
+import { BandFilter } from "./filter";
 import { DEFAULT_ONSET, OnsetDetector, type OnsetOptions } from "./onset";
 
 export interface HitConfig {
@@ -17,6 +18,8 @@ export interface HitConfig {
   minConfidence: number;
   fftSize: number;
   onset: OnsetOptions;
+  /** Coupures HPF / LPF appliquées avant tout le reste ; null = signal brut (mode diagnostic). */
+  filter: { hpf: number; lpf: number } | null;
 }
 
 export const DEFAULT_HIT: Omit<HitConfig, "sampleRate" | "mode" | "fMin" | "fMax"> = {
@@ -25,6 +28,7 @@ export const DEFAULT_HIT: Omit<HitConfig, "sampleRate" | "mode" | "fMin" | "fMax
   minConfidence: 0.4,
   fftSize: 65536,
   onset: DEFAULT_ONSET,
+  filter: null,
 };
 
 export interface HitResult extends Detection {
@@ -46,6 +50,8 @@ const HOP_MS = 5;
 export class HitAnalyzer {
   private cfg: HitConfig;
   private onset: OnsetDetector;
+  private band: BandFilter;
+  private scratch = new Float32Array(0);
   private hop: Float32Array;
   private hopFill = 0;
   /** Échantillons depuis le début du flux. */
@@ -56,12 +62,28 @@ export class HitAnalyzer {
   constructor(cfg: Partial<HitConfig> & Pick<HitConfig, "sampleRate" | "mode" | "fMin" | "fMax">) {
     this.cfg = { ...DEFAULT_HIT, ...cfg };
     this.onset = new OnsetDetector(this.cfg.onset);
+    this.band = new BandFilter(this.cfg.sampleRate);
+    this.band.configure(this.cfg.filter?.hpf ?? null, this.cfg.filter?.lpf ?? null);
+    this.syncRefractory();
     this.hop = new Float32Array(Math.round((this.cfg.sampleRate * HOP_MS) / 1000));
   }
 
-  /** Change mode, plage, fenêtre… Une capture en cours est abandonnée. */
+  /**
+   * Chaque frappe est identifiée individuellement : la période réfractaire couvre toute la capture
+   * (attente + fenêtre + marge), donc un rebond de baguette ou la queue du coup ne déclenche pas
+   * une deuxième analyse de la même frappe.
+   */
+  private syncRefractory(): void {
+    this.onset.setOptions({ refractoryMs: Math.max(this.cfg.onset.refractoryMs, this.cfg.skipMs + this.cfg.windowMs + 20) });
+  }
+
+  /** Change mode, plage, fenêtre, filtres… Une capture en cours est abandonnée. */
   configure(patch: Partial<HitConfig>): void {
+    const wasFiltering = this.cfg.filter !== null;
     this.cfg = { ...this.cfg, ...patch };
+    this.band.configure(this.cfg.filter?.hpf ?? null, this.cfg.filter?.lpf ?? null);
+    if (!wasFiltering && this.cfg.filter) this.band.reset();
+    this.syncRefractory();
     this.cap = null;
   }
 
@@ -88,8 +110,15 @@ export class HitAnalyzer {
   }
 
   /** Ajoute un bloc d'échantillons. Renvoie les coups dont l'analyse s'est terminée dans ce bloc. */
-  push(block: Float32Array): HitResult[] {
+  push(input: Float32Array): HitResult[] {
     const out: HitResult[] = [];
+    // Filtrage en amont : la détection de coup et l'analyse ne voient que la bande utile.
+    let block = input;
+    if (this.band.active) {
+      if (this.scratch.length < input.length) this.scratch = new Float32Array(input.length);
+      block = this.scratch.subarray(0, input.length);
+      this.band.process(input, block);
+    }
     for (let i = 0; i < block.length; i++) {
       this.hop[this.hopFill++] = block[i];
       if (this.hopFill === this.hop.length) {
@@ -134,6 +163,7 @@ export class HitAnalyzer {
       fMin: this.cfg.fMin,
       fMax: this.cfg.fMax,
       fftSize: this.cfg.fftSize,
+      band: this.cfg.filter,
     });
     return {
       ...det,

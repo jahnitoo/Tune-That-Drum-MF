@@ -3,44 +3,38 @@ import { Engine } from "./audio/engine";
 import { isBluetooth, listInputs, MicError, type MicErrorCode } from "./audio/mic";
 import type { HitMessage, WorkerConfig } from "./audio/protocol";
 import { CentsMeter, verdictOf } from "./components/CentsMeter";
+import { Acquisition } from "./components/Acquisition";
 import { DrumPanel } from "./components/DrumPanel";
-import { LugDiagram } from "./components/LugDiagram";
 import { Spectrogram } from "./components/Spectrogram";
 import { Stepper } from "./components/Stepper";
-import { cents, formatCents, formatNote } from "./dsp/cents";
+import { cents, formatNote } from "./dsp/cents";
+import { MeasureCycle, type CycleView } from "./dsp/cycle";
 import type { Mode } from "./dsp/detect";
-import { searchRange } from "./dsp/ranges";
+import { analysisPlan } from "./dsp/ranges";
 import { MIC_HELP } from "./lib/micHelp";
 import { LIMITS, loadPrefs, loadPresets, savePrefs, savePresets, TOLERANCE_CENTS, TOLERANCE_LABEL, type Prefs, type Tolerance } from "./lib/prefs";
-import { defaultDrum, drumSummary, fmtHz, type Drum, type Head, type UserPreset, TYPES } from "./lib/presets";
+import { defaultDrum, drumSummary, fmtHz, harmonicHz, HARMONICS, refFor, targetFor, TYPES, type Harmonic, type Head, type UserPreset } from "./lib/presets";
 import type { DrumType } from "./dsp/ranges";
 import { useWakeLock } from "./lib/wakeLock";
 
 type Status = "off" | "starting" | "listening" | "analysing";
 
-interface Measure {
-  freq: number;
-  confidence: number;
-  mode: Mode;
-  at: number;
-}
-
 /** Le spectrogramme occupe le reste du premier écran, entre ces bornes (px CSS). */
-const SPECTRO_MIN = 140;
+const SPECTRO_MIN = 110;
 const SPECTRO_MAX = 360;
-const HISTORY = 5;
 
 export function App() {
   const [prefs, setPrefs] = useState<Prefs>(loadPrefs);
   const [presets, setPresets] = useState<UserPreset[]>(loadPresets);
   const [status, setStatus] = useState<Status>("off");
   const [micError, setMicError] = useState<{ code: MicErrorCode; detail: string } | null>(null);
-  const [last, setLast] = useState<Measure | null>(null);
-  const [history, setHistory] = useState<Measure[]>([]);
+  // Cycle de mesure autonome : acquisition sur plusieurs frappes, valeur figée 3 s, purge, retour en attente.
+  const [cycle] = useState(() => new MeasureCycle({ required: prefs.hitsRequired, tol: prefs.coherencePct / 100 }));
+  const [view, setView] = useState<CycleView>(() => cycle.view(0));
+  const strikeAt = useRef(0);
   const [rejected, setRejected] = useState<string | null>(null);
   const [lastHit, setLastHit] = useState<HitMessage | null>(null);
   const [level, setLevel] = useState({ rms: 0, floor: 0 });
-  const [selectedLug, setSelectedLug] = useState(0);
   const [panelOpen, setPanelOpen] = useState(false);
   const [inputs, setInputs] = useState<MediaDeviceInfo[]>([]);
   const engine = useRef<Engine | null>(null);
@@ -64,58 +58,66 @@ export function App() {
   const running = status === "listening" || status === "analysing";
   const wake = useWakeLock(running && prefs.keepAwake);
   const { drum, mode } = prefs;
-  const target = mode === "center" ? drum.targets[drum.head].center : drum.targets[drum.head].lug;
+  // Référence H1 (cible du fût pour ce mode et cette peau) et fréquence visée = référence × harmonique.
+  const ref = refFor(drum, mode);
+  const target = targetFor(drum, mode);
   const tol = TOLERANCE_CENTS[prefs.tolerance];
 
   useEffect(() => savePrefs(prefs), [prefs]);
   useEffect(() => savePresets(presets), [presets]);
   const update = useCallback((patch: Partial<Prefs>) => setPrefs((p) => ({ ...p, ...patch })), []);
 
-  // Le nombre de tirants change : on ajuste le tableau des mesures et la sélection.
-  useEffect(() => {
-    if (prefs.lugFreqs.length !== drum.lugs) {
-      update({ lugFreqs: Array.from({ length: drum.lugs }, (_, i) => prefs.lugFreqs[i] ?? null) });
-    }
-    setSelectedLug((s) => Math.min(s, drum.lugs - 1));
-  }, [drum.lugs, prefs.lugFreqs, update]);
+  // Plan d'analyse : plage de recherche + coupures HPF / LPF, adaptés au fût, au type d'accordage
+  // (center / lug, via la cible) et à l'harmonique choisie.
+  const plan = useMemo(() => analysisPlan(drum.type, drum.diameter, mode, ref, drum.harmonic), [drum.type, drum.diameter, mode, ref, drum.harmonic]);
+  const band = prefs.filter ? { hpf: plan.hpf, lpf: plan.lpf } : null;
 
-  // Configuration envoyée au worker : plage de recherche selon le fût, le mode et la cible.
-  const workerConfig = useMemo<WorkerConfig>(() => {
-    const r = searchRange(drum.type, drum.diameter, mode, target);
-    return { mode, fMin: r.fMin, fMax: r.fMax, skipMs: prefs.skipMs, windowMs: prefs.windowMs };
-  }, [drum.type, drum.diameter, mode, target, prefs.skipMs, prefs.windowMs]);
+  const workerConfig = useMemo<WorkerConfig>(
+    () => ({
+      mode,
+      fMin: plan.fMin,
+      fMax: plan.fMax,
+      skipMs: prefs.skipMs,
+      windowMs: prefs.windowMs,
+      filter: prefs.filter ? { hpf: plan.hpf, lpf: plan.lpf } : null,
+    }),
+    [mode, plan, prefs.skipMs, prefs.windowMs, prefs.filter],
+  );
   useEffect(() => engine.current?.configure(workerConfig), [workerConfig]);
 
-  // Valeurs lues par le gestionnaire de coups (créé une seule fois au démarrage du micro).
-  const live = useRef({ mode, selectedLug, autoAdvance: prefs.autoAdvance, lugs: drum.lugs });
-  live.current = { mode, selectedLug, autoAdvance: prefs.autoAdvance, lugs: drum.lugs };
+  // Tout changement de ce qui est mesuré (fût, peau, mode, harmonique, cible, filtre, seuils) purge l'acquisition :
+  // les frappes déjà reçues ne se rapportent plus à la même chose. Les préférences, elles, sont conservées.
+  const resetKey = [drum.type, drum.diameter, drum.head, drum.harmonic, mode, target, prefs.filter, prefs.skipMs, prefs.windowMs, prefs.hitsRequired, prefs.coherencePct].join("|");
+  useEffect(() => {
+    cycle.setConfig({ required: prefs.hitsRequired, tol: prefs.coherencePct / 100 });
+    setView(cycle.view(performance.now()));
+    setRejected(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetKey]);
 
   const onHit = useCallback(
     (h: HitMessage) => {
+      const now = performance.now();
       setLastHit(h);
       setStatus((s) => (s === "analysing" ? "listening" : s));
-      if (!h.accepted || h.freq === null) {
-        // Confiance trop faible : on garde la dernière mesure affichée (comme un Tune-Bot).
-        setRejected(h.reason ?? "mesure peu fiable");
-        return;
-      }
-      const freq = h.freq;
-      const { mode: m, selectedLug: sel, autoAdvance, lugs } = live.current;
-      const meas: Measure = { freq, confidence: h.confidence, mode: m, at: Date.now() };
-      setRejected(null);
-      setLast(meas);
-      setHistory((hs) => [meas, ...hs].slice(0, HISTORY));
-      if (m === "lug") {
-        setPrefs((p) => {
-          const lugFreqs = Array.from({ length: p.drum.lugs }, (_, i) => p.lugFreqs[i] ?? null);
-          lugFreqs[sel] = freq;
-          return { ...p, lugFreqs };
-        });
-        if (autoAdvance) setSelectedLug((sel + 1) % lugs);
-      }
+      const outcome = cycle.onHit({ freq: h.freq ?? 0, confidence: h.confidence, accepted: h.accepted && h.freq !== null }, strikeAt.current, now);
+      // Rien n'est affiché à la volée : seule la stabilisation (ou le rejet) change l'écran.
+      setRejected(outcome === "rejected" ? (h.reason ?? "mesure peu fiable") : null);
+      setView(cycle.view(now));
     },
-    [],
+    [cycle],
   );
+
+  // Horloge du cycle : fin de la période figée (3 s), oubli des frappes trop anciennes, décompte affiché.
+  useEffect(() => {
+    if (!running) return;
+    const id = setInterval(() => {
+      const now = performance.now();
+      const changed = cycle.tick(now);
+      if (changed || cycle.phase === "frozen") setView(cycle.view(now));
+    }, 100);
+    return () => clearInterval(id);
+  }, [running, cycle]);
 
   const start = async () => {
     setMicError(null);
@@ -124,7 +126,10 @@ export function App() {
     try {
       await e.start(prefs.deviceId || undefined, workerConfig, {
         onHit,
-        onOnset: () => setStatus((s) => (s === "listening" ? "analysing" : s)),
+        onOnset: () => {
+          strikeAt.current = performance.now(); // instant du coup : sert à ignorer les coups donnés pendant la période figée
+          setStatus((s) => (s === "listening" ? "analysing" : s));
+        },
         onLevel: (rms, floor) => setLevel({ rms, floor }),
       });
       engine.current = e;
@@ -143,6 +148,9 @@ export function App() {
     engine.current = null;
     setAnalyser(null);
     setStatus("off");
+    cycle.reset();
+    setView(cycle.view(performance.now()));
+    setRejected(null);
   };
 
   useEffect(() => () => engine.current?.stop(), []);
@@ -153,41 +161,29 @@ export function App() {
     return () => document.removeEventListener("visibilitychange", onVis);
   }, []);
 
-  const clearMeasure = () => {
-    setLast(null);
-    setRejected(null);
-    setHistory([]);
-  };
-
   const setMode = (m: Mode) => {
-    if (m === mode) return;
-    update({ mode: m });
-    clearMeasure();
+    if (m !== mode) update({ mode: m });
   };
 
-  /** Autre type de fût : on range la config du fût courant et on reprend celle du type choisi. */
+  /** Autre type de fût : on range la config du fût courant (harmonique comprise) et on reprend celle du type choisi. */
   const setType = (t: DrumType) => {
     if (t === drum.type) return;
-    setPrefs((p) => {
-      const next: Drum = p.drums[t] ?? defaultDrum(t);
-      return { ...p, drums: { ...p.drums, [p.drum.type]: p.drum }, drum: next, lugFreqs: Array.from({ length: next.lugs }, () => null) };
-    });
-    setSelectedLug(0);
-    clearMeasure();
+    setPrefs((p) => ({ ...p, drums: { ...p.drums, [p.drum.type]: p.drum }, drum: p.drums[t] ?? defaultDrum(t) }));
   };
   const cycleType = (dir: 1 | -1) => setType(TYPES[(TYPES.indexOf(drum.type) + dir + TYPES.length) % TYPES.length]);
 
-  /** Frappe / résonance : chaque peau a ses cibles ; les mesures des tirants repartent de zéro. */
   const setHead = (h: Head) => {
-    if (h === drum.head) return;
-    update({ drum: { ...drum, head: h }, lugFreqs: prefs.lugFreqs.map(() => null) });
-    setSelectedLug(0);
-    clearMeasure();
+    if (h !== drum.head) update({ drum: { ...drum, head: h } });
+  };
+  const setHarmonic = (h: Harmonic) => {
+    if (h !== drum.harmonic) update({ drum: { ...drum, harmonic: h } });
   };
 
-  const shown = last && last.mode === mode ? last : null;
-  const c = shown ? cents(shown.freq, target) : null;
+  // Valeur affichée : uniquement la fréquence stabilisée, pendant les 3 s où elle est figée.
+  const result = view.result;
+  const c = result !== null ? cents(result, target) : null;
   const v = verdictOf(c, tol);
+  const meanConf = view.coherent.length ? view.coherent.reduce((a, h) => a + h.confidence, 0) / view.coherent.length : 0;
   const settings = engine.current?.settings ?? null;
   const btWarning = settings ? isBluetooth(settings.label) : inputs.some((i) => i.deviceId === prefs.deviceId && isBluetooth(i.label));
 
@@ -196,13 +192,17 @@ export function App() {
       ? "Micro coupé"
       : status === "starting"
         ? "Démarrage du micro…"
-        : status === "analysing"
-          ? "Analyse du coup…"
-          : rejected
-            ? `Coup ignoré : ${rejected}`
-            : mode === "center"
-              ? "Tapez au centre de la peau"
-              : `Tapez devant le tirant ${selectedLug + 1}`;
+        : view.phase === "frozen"
+          ? "Valeur figée"
+          : status === "analysing"
+            ? "Analyse du coup…"
+            : rejected
+              ? `Coup ignoré : ${rejected}`
+              : view.coherent.length > 0
+                ? `Acquisition : ${view.coherent.length} / ${view.required} frappes cohérentes`
+                : mode === "center"
+                  ? "Frappez au centre de la peau"
+                  : "Frappez devant un tirant, dans l’ordre voulu";
 
   return (
     <div className="app">
@@ -224,7 +224,7 @@ export function App() {
             {drumSummary(drum)}
           </span>
           <span className="drumsel-sub">
-            {drum.lugs} tirants · cible {fmtHz(target)} Hz
+            {drum.lugs} tirants · cible {fmtHz(ref)} Hz
           </span>
         </div>
         <button type="button" className="drumsel-arrow" onClick={() => cycleType(1)} aria-label="Type de fût suivant">
@@ -259,15 +259,24 @@ export function App() {
         </div>
       </div>
 
+      <div className="harm" role="group" aria-label="Harmonique mesurée">
+        {HARMONICS.map((h) => (
+          <button key={h} type="button" className={"harm-btn" + (drum.harmonic === h ? " on" : "")} aria-pressed={drum.harmonic === h} onClick={() => setHarmonic(h)}>
+            <span className="harm-name">H{h}</span>
+            <span className="harm-hz">{fmtHz(harmonicHz(ref, h))} Hz</span>
+          </button>
+        ))}
+      </div>
+
       <section className="ro well" aria-label="Mesure">
         <div className="ro-line">
-          <span className={"ro-freq" + (shown ? "" : " empty")} data-testid="freq">
-            {shown ? shown.freq.toFixed(1) : "---.-"}
+          <span className={"ro-freq" + (result !== null ? "" : " empty")} data-testid="freq">
+            {result !== null ? result.toFixed(1) : "---.-"}
           </span>
           <span className="ro-unit">Hz</span>
           <span className="ro-side">
-            <span className="ro-note">{shown ? formatNote(shown.freq) : "—"}</span>
-            <span className="ro-target">cible {target.toFixed(1)} Hz</span>
+            <span className="ro-note">{result !== null ? formatNote(result) : "—"}</span>
+            <span className="ro-target">réf. H{drum.harmonic} {target.toFixed(1)} Hz</span>
           </span>
         </div>
         <div className="ro-status">
@@ -275,8 +284,8 @@ export function App() {
           <span className="ro-status-txt" data-testid="status">
             {statusText}
           </span>
-          <span className="ro-conf" title="Confiance de la dernière mesure">
-            <span className="ro-conf-bar" style={{ width: `${Math.round((shown?.confidence ?? 0) * 100)}%` }} />
+          <span className="ro-conf" title="Confiance moyenne des frappes cohérentes">
+            <span className="ro-conf-bar" style={{ width: `${Math.round(meanConf * 100)}%` }} />
           </span>
         </div>
       </section>
@@ -285,37 +294,8 @@ export function App() {
         <CentsMeter cents={c} tol={tol} pending={status === "analysing"} />
       </section>
 
-      <section className="well zone" aria-label={mode === "lug" ? "Tirants" : "Historique"}>
-        {mode === "lug" ? (
-          <div className="lugs">
-            <LugDiagram freqs={prefs.lugFreqs} target={target} tol={tol} selected={selectedLug} onSelect={setSelectedLug} />
-            <div className="lugs-side">
-              <p className="zone-hint">Touchez un tirant, puis tapez à 2–3 cm du bord, devant lui.</p>
-              <button type="button" className={"pill" + (prefs.autoAdvance ? " on" : "")} aria-pressed={prefs.autoAdvance} onClick={() => update({ autoAdvance: !prefs.autoAdvance })}>
-                Passage auto
-              </button>
-              <button type="button" className="pill" onClick={() => update({ lugFreqs: prefs.lugFreqs.map(() => null) })}>
-                Reset tirants
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div className="hist">
-            <p className="zone-hint">Tapez au centre de la peau et laissez sonner. Dernières mesures :</p>
-            <ol className="hist-list">
-              {Array.from({ length: HISTORY }, (_, i) => {
-                const h = history.filter((x) => x.mode === "center")[i];
-                const hc = h ? cents(h.freq, target) : null;
-                return (
-                  <li key={i} className="hist-row">
-                    <span className="hist-f">{h ? `${h.freq.toFixed(1)} Hz` : "—"}</span>
-                    <span className={"hist-c " + (verdictOf(hc, tol) ?? "")}>{hc === null ? "" : formatCents(hc)}</span>
-                  </li>
-                );
-              })}
-            </ol>
-          </div>
-        )}
+      <section className="well zone" aria-label="Acquisition">
+        <Acquisition view={view} mode={mode} running={running} />
       </section>
 
       <div className="mic">
@@ -365,7 +345,7 @@ export function App() {
             {micError.detail && <p className="err-detail">{micError.detail}</p>}
           </div>
         ) : (
-          <Spectrogram analyser={analyser} sampleRate={engine.current?.sampleRate ?? 48000} target={target} detected={shown?.freq ?? null} height={spectroH - 2} />
+          <Spectrogram analyser={analyser} sampleRate={engine.current?.sampleRate ?? 48000} target={target} detected={result} band={band} height={spectroH - 2} />
         )}
       </section>
 
@@ -429,6 +409,44 @@ export function App() {
 
         <div className="set-block">
           <div className="set-row">
+            <span className="set-label">Filtrage HPF / LPF</span>
+            <span className="set-value" data-testid="filter-value">
+              {prefs.filter ? `${Math.round(plan.hpf)} – ${Math.round(plan.lpf)} Hz` : "aucun"}
+            </span>
+          </div>
+          <div className="pills">
+            <button type="button" className={"pill" + (prefs.filter ? " on" : "")} aria-pressed={prefs.filter} onClick={() => update({ filter: true })}>
+              Adaptatif
+            </button>
+            <button type="button" className={"pill" + (!prefs.filter ? " on" : "")} aria-pressed={!prefs.filter} onClick={() => update({ filter: false })}>
+              Aucun (diagnostic)
+            </button>
+          </div>
+          <p className="set-note">
+            Coupe-bas et coupe-haut qui suivent le fût, le type d’accordage et l’harmonique choisie, pour ne garder que la zone cherchée. « Aucun » mesure le signal brut du micro, à utiliser pour
+            diagnostiquer.
+          </p>
+        </div>
+
+        <div className="set-block">
+          <div className="set-row">
+            <span className="set-label">Frappes cohérentes requises</span>
+            <span className="set-value">{prefs.hitsRequired}</span>
+          </div>
+          <Stepper label="Frappes cohérentes requises" value={prefs.hitsRequired} min={LIMITS.hitsRequired[0]} max={LIMITS.hitsRequired[1]} small={1} onChange={(x) => update({ hitsRequired: x })} />
+          <div className="set-row">
+            <span className="set-label">Tolérance entre frappes</span>
+            <span className="set-value">±{prefs.coherencePct} %</span>
+          </div>
+          <Stepper label="Tolérance entre frappes" value={prefs.coherencePct} min={LIMITS.coherencePct[0]} max={LIMITS.coherencePct[1]} small={0.5} decimals={1} unit=" %" onChange={(x) => update({ coherencePct: x })} />
+          <p className="set-note">
+            Une fréquence n’est affichée que si ce nombre de frappes donne la même valeur à cette tolérance près ; les valeurs qui s’écartent sont rejetées, l’affichage est la médiane des
+            autres. Elle reste figée 3 secondes, puis tout est effacé et la mesure repart.
+          </p>
+        </div>
+
+        <div className="set-block">
+          <div className="set-row">
             <span className="set-label">Attente après l’attaque</span>
             <span className="set-value">{prefs.skipMs} ms</span>
           </div>
@@ -466,7 +484,13 @@ export function App() {
             <dl className="dbg" data-testid="debug">
               <dt>Plage de recherche</dt>
               <dd>
-                {workerConfig.fMin?.toFixed(0)} – {workerConfig.fMax?.toFixed(0)} Hz
+                {plan.fMin.toFixed(0)} – {plan.fMax.toFixed(0)} Hz (H{drum.harmonic})
+              </dd>
+              <dt>Filtres</dt>
+              <dd>{prefs.filter ? `HPF ${plan.hpf.toFixed(0)} Hz · LPF ${plan.lpf.toFixed(0)} Hz` : "aucun (signal brut)"}</dd>
+              <dt>Frappes</dt>
+              <dd>
+                cohérentes : {view.coherent.map((h) => h.freq.toFixed(1)).join(" · ") || "—"} · écartées : {view.outliers.map((h) => h.freq.toFixed(1)).join(" · ") || "—"}
               </dd>
               <dt>Niveau / bruit de fond</dt>
               <dd>

@@ -5,7 +5,7 @@
 // - période réfractaire pour ne pas compter deux fois un même coup (rebond de baguette).
 
 export interface OnsetOptions {
-  /** RMS minimal pour qu'un coup compte, quel que soit le bruit de fond (0,01 ≈ −40 dBFS). */
+  /** RMS minimal pour qu'un coup compte, quel que soit le bruit de fond (0,006 ≈ −44 dBFS). */
   minLevel: number;
   /** Seuil = plancher × ratio (6 ≈ +15,6 dB au-dessus du bruit). */
   ratio: number;
@@ -13,7 +13,9 @@ export interface OnsetOptions {
   refractoryMs: number;
 }
 
-export const DEFAULT_ONSET: OnsetOptions = { minLevel: 0.01, ratio: 6, refractoryMs: 120 };
+// minLevel bas (−44 dBFS) : une fois filtré sur la bande utile, le signal d'un fût (surtout en H2 / H3)
+// est bien plus faible que le signal brut. C'est le plancher de bruit adaptatif qui protège des faux coups.
+export const DEFAULT_ONSET: OnsetOptions = { minLevel: 0.006, ratio: 6, refractoryMs: 120 };
 
 export class OnsetDetector {
   /** Plancher de bruit (RMS linéaire). Démarre bas : il remonte vite si la pièce est bruyante. */
@@ -22,6 +24,11 @@ export class OnsetDetector {
   private lastOnset = -Infinity;
 
   constructor(private opts: OnsetOptions = DEFAULT_ONSET) {}
+
+  /** Modifie des options en cours de route (période réfractaire suivant la durée d'analyse). */
+  setOptions(o: Partial<OnsetOptions>): void {
+    this.opts = { ...this.opts, ...o };
+  }
 
   get noiseFloor(): number {
     return this.floor;
