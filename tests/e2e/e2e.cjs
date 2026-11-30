@@ -99,6 +99,7 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
     const box0 = JSON.stringify(await page.evaluate(() => document.querySelector(".drumsel").getBoundingClientRect()));
     await page.tap("[aria-label='Type de fût suivant']");
     check((await drumName()) === 'Tom 12"', "flèche suivante : Tom 12\"");
+    check((await page.textContent(".drumsel-sub")).includes("cible 192.5 Hz"), "tom 12\" : cible lug Tune-Bot 192,5 Hz");
     await page.tap("[aria-label='Type de fût suivant']");
     await page.tap("[aria-label='Type de fût suivant']");
     check((await drumName()) === 'Grosse caisse 22"', "flèche suivante x3 : Grosse caisse 22\"");
@@ -141,6 +142,14 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
     check((await drumName()).includes("Tom basse 16"), "réglages conservés après rechargement");
     const stored = await page.evaluate(() => JSON.parse(localStorage.getItem("drumtuner.presets.v1")));
     check(stored.length === 1 && stored[0].name === "Floor 16 test", "preset conservé après rechargement");
+
+    // Anciennes cibles par défaut (estimations v0.1 à v0.3) : remplacées par le guide Tune-Bot.
+    await page.evaluate(() =>
+      localStorage.setItem("drumtuner.prefs.v1", JSON.stringify({ drum: { type: "snare", diameter: 14, lugs: 10, targetCenter: 220, targetLug: 330 }, mode: "center" })),
+    );
+    await page.reload();
+    await page.waitForSelector(".mic-btn");
+    check((await page.textContent(".ro-target")).includes("164.8"), "anciennes cibles par défaut migrées : caisse claire center 164,8 Hz");
 
     // Valeurs hors limites dans le stockage : bornées, rien ne casse.
     await page.evaluate(() =>

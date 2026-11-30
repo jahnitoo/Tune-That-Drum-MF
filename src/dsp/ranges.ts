@@ -1,5 +1,4 @@
 // Plages de recherche de fréquence selon le type de fût, le diamètre et le mode.
-// Valeurs de départ À AJUSTER à l'usage : elles servent seulement à borner la recherche des pics.
 import type { Mode } from "./detect";
 
 export type DrumType = "snare" | "tom" | "floor" | "kick";
@@ -7,12 +6,15 @@ export type DrumType = "snare" | "tom" | "floor" | "kick";
 export const DIAMETER_MIN = 6;
 export const DIAMETER_MAX = 26;
 
-/** Fondamental "typique" (center pitch, Hz) par type, pour un diamètre de référence. À AJUSTER. */
+/**
+ * Fondamental typique (center pitch, Hz) par type, au diamètre de référence : accordage rock du guide
+ * Tune-Bot (voir src/lib/presets.ts). Ne sert qu'à borner la recherche quand aucune cible n'est donnée.
+ */
 const NOMINAL: Record<DrumType, { hz: number; ref: number }> = {
-  snare: { hz: 220, ref: 14 },
-  tom: { hz: 150, ref: 12 },
-  floor: { hz: 85, ref: 16 },
-  kick: { hz: 55, ref: 22 },
+  snare: { hz: 164.8, ref: 14 },
+  tom: { hz: 110, ref: 12 },
+  floor: { hz: 73.4, ref: 16 },
+  kick: { hz: 41.2, ref: 22 },
 };
 
 /** Fréquence centrale typique : inversement proportionnelle au diamètre (à tension égale). */

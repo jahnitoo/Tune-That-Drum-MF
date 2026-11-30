@@ -1,9 +1,18 @@
 // Fréquences cibles par défaut et presets personnels.
 //
-// VALEURS DE DÉPART À AJUSTER : ordres de grandeur courants pour un accordage "moyen".
-// Le center pitch suit en gros 1/diamètre ; le lug pitch (tap près du bord devant un tirant)
-// est pris à 1,5 × le center pitch, à affiner avec vos propres mesures.
-import { nominalCenterHz, type DrumType } from "../dsp/ranges";
+// MVP : un seul accordage, celui d'une batterie rock standard 22 / 14 / 12 / 16, repris du guide
+// officiel Tune-Bot : « Drum-Set Tuning Guide », © Overtone Labs 2012,
+// https://tune-bot.com/tunebottuningguide.pdf
+//   - Grosse caisse 22" : tableau « Bass Drum Tuning », ligne 22" 1E : fondamental 41,2 Hz,
+//     lug frappe 61 Hz, lug réso 91 Hz (réso une quinte au-dessus).
+//   - Caisse claire 14" : tableau « Lug-Frequencies for a typical 14" Snare Drum », ligne 3E :
+//     fondamental 164,8 Hz, lug frappe 229 Hz, lug timbre 343 Hz (quinte juste).
+//   - Toms 12" et 16" : « Table 1 », colonne 2 toms en quinte juste : 2A 110 Hz et 2D 73,4 Hz.
+//     Peaux réglées en « Maximum Resonance » : les deux lugs à 1,75 × le fondamental
+//     (192,5 Hz et 128 Hz).
+// Le fondamental (center pitch) est le même quelle que soit la peau frappée : seuls les lugs diffèrent.
+// Les autres diamètres sont extrapolés en 1/diamètre à partir de ces valeurs (non couverts par le MVP).
+import type { DrumType } from "../dsp/ranges";
 
 export type Head = "batter" | "reso";
 
@@ -45,14 +54,21 @@ export function defaultLugs(type: DrumType, diameter: number): number {
 /** Diamètre habituel par type. */
 export const DEFAULT_DIAMETER: Record<DrumType, number> = { snare: 14, tom: 12, floor: 16, kick: 22 };
 
-/** Lug pitch / center pitch : rapport de départ, À AJUSTER. */
-export const LUG_RATIO = 1.5;
-/** Peau de résonance : même cible que la frappe par défaut (à ajuster selon le son voulu). */
-export const RESO_RATIO = 1;
+/** Accordage Tune-Bot de référence (voir l'en-tête du fichier), au diamètre habituel de chaque type. */
+export const TUNEBOT: Record<DrumType, { diameter: number; center: number; lug: Record<Head, number> }> = {
+  kick: { diameter: 22, center: 41.2, lug: { batter: 61, reso: 91 } },
+  snare: { diameter: 14, center: 164.8, lug: { batter: 229, reso: 343 } },
+  tom: { diameter: 12, center: 110, lug: { batter: 192.5, reso: 192.5 } },
+  floor: { diameter: 16, center: 73.4, lug: { batter: 128, reso: 128 } },
+};
+
+const round1 = (v: number) => Math.round(v * 10) / 10;
 
 export function defaultTargets(type: DrumType, diameter: number, head: Head): Targets {
-  const c = nominalCenterHz(type, diameter) * (head === "reso" ? RESO_RATIO : 1);
-  return { center: Math.round(c), lug: Math.round(c * LUG_RATIO) };
+  const ref = TUNEBOT[type];
+  // Diamètre de référence : valeurs du guide telles quelles. Sinon extrapolation en 1/diamètre.
+  const k = ref.diameter / diameter;
+  return { center: round1(ref.center * k), lug: round1(ref.lug[head] * k) };
 }
 
 export function defaultAllTargets(type: DrumType, diameter: number): Record<Head, Targets> {
@@ -63,6 +79,9 @@ export function defaultDrum(type: DrumType = "snare"): Drum {
   const diameter = DEFAULT_DIAMETER[type];
   return { type, diameter, lugs: defaultLugs(type, diameter), head: "batter", targets: defaultAllTargets(type, diameter) };
 }
+
+/** "164.8" ou "61" : une décimale seulement si utile. */
+export const fmtHz = (v: number): string => (Number.isInteger(v) ? String(v) : v.toFixed(1));
 
 export function drumSummary(d: Drum): string {
   return `${TYPE_LABEL[d.type]} ${d.diameter}"`;

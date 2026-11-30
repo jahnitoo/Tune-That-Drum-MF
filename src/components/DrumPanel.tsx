@@ -2,7 +2,7 @@
 import { useState } from "react";
 import type { DrumType } from "../dsp/ranges";
 import { LIMITS } from "../lib/prefs";
-import { defaultAllTargets, defaultTargets, HEAD_LABEL, TYPE_LABEL, TYPES, type Drum, type Targets, type UserPreset } from "../lib/presets";
+import { defaultAllTargets, defaultTargets, fmtHz, HEAD_LABEL, TYPE_LABEL, TYPES, type Drum, type Targets, type UserPreset } from "../lib/presets";
 import { Stepper } from "./Stepper";
 
 interface Props {
@@ -58,7 +58,7 @@ export function DrumPanel({ drum, presets, onChange, onType, onSavePreset, onDel
             <span className="set-value">{drum.diameter}"</span>
           </div>
           <Stepper label="Diamètre" value={drum.diameter} min={LIMITS.diameter[0]} max={LIMITS.diameter[1]} small={1} unit={'"'} onChange={(v) => onChange({ ...drum, diameter: v, targets: defaultAllTargets(drum.type, v) })} />
-          <p className="set-note">Changer le diamètre repart des cibles par défaut.</p>
+          <p className="set-note">Changer le diamètre repart des cibles par défaut, extrapolées hors des diamètres du guide.</p>
         </div>
 
         <div className="set-block">
@@ -72,23 +72,23 @@ export function DrumPanel({ drum, presets, onChange, onType, onSavePreset, onDel
         <div className="set-block">
           <div className="set-row">
             <span className="set-label">Cible center pitch · {HEAD_LABEL[head].toLowerCase()}</span>
-            <span className="set-value">{t.center.toFixed(0)} Hz</span>
+            <span className="set-value">{fmtHz(t.center)} Hz</span>
           </div>
-          <Stepper label="Cible center" value={t.center} min={LIMITS.target[0]} max={LIMITS.target[1]} small={1} big={10} onChange={(v) => setTargets({ center: v })} />
+          <Stepper label="Cible center" value={t.center} min={LIMITS.target[0]} max={LIMITS.target[1]} small={1} big={10} decimals={1} onChange={(v) => setTargets({ center: v })} />
         </div>
 
         <div className="set-block">
           <div className="set-row">
             <span className="set-label">Cible lug pitch · {HEAD_LABEL[head].toLowerCase()}</span>
-            <span className="set-value">{t.lug.toFixed(0)} Hz</span>
+            <span className="set-value">{fmtHz(t.lug)} Hz</span>
           </div>
-          <Stepper label="Cible lug" value={t.lug} min={LIMITS.target[0]} max={LIMITS.target[1]} small={1} big={10} onChange={(v) => setTargets({ lug: v })} />
+          <Stepper label="Cible lug" value={t.lug} min={LIMITS.target[0]} max={LIMITS.target[1]} small={1} big={10} decimals={1} onChange={(v) => setTargets({ lug: v })} />
           <p className="set-note">
-            Cibles de la peau de {head === "batter" ? "frappe" : "résonance"} (basculez la peau sur l’écran principal pour régler l’autre). Valeurs par défaut indicatives, à
-            ajuster à votre son.
+            Cibles de la peau de {head === "batter" ? "frappe" : "résonance"} (basculez la peau sur l’écran principal pour régler l’autre). Par défaut : accordage
+            rock du guide Tune-Bot (grosse caisse 22", caisse claire 14", toms 12" et 16") ; les autres diamètres sont extrapolés.
           </p>
           <button type="button" className="pill" onClick={() => setTargets(defaultTargets(drum.type, drum.diameter, head))}>
-            Revenir aux cibles par défaut
+            Revenir aux cibles Tune-Bot
           </button>
         </div>
 
@@ -104,7 +104,7 @@ export function DrumPanel({ drum, presets, onChange, onType, onSavePreset, onDel
                 <button type="button" className="dp-preset-load" onClick={() => onChange(p.drum)}>
                   <span className="dp-preset-name">{p.name}</span>
                   <span className="dp-preset-sub">
-                    {TYPE_LABEL[p.drum.type]} {p.drum.diameter}" · {p.drum.lugs} tirants · frappe {p.drum.targets.batter.center}/{p.drum.targets.batter.lug} Hz · réso {p.drum.targets.reso.center}/{p.drum.targets.reso.lug} Hz
+                    {TYPE_LABEL[p.drum.type]} {p.drum.diameter}" · {p.drum.lugs} tirants · center {fmtHz(p.drum.targets.batter.center)} · lug frappe {fmtHz(p.drum.targets.batter.lug)} · lug réso {fmtHz(p.drum.targets.reso.lug)} Hz
                   </span>
                 </button>
                 <button type="button" className="dp-preset-del" aria-label={`Supprimer ${p.name}`} onClick={() => onDeletePreset(p.id)}>

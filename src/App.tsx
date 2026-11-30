@@ -12,7 +12,7 @@ import type { Mode } from "./dsp/detect";
 import { searchRange } from "./dsp/ranges";
 import { MIC_HELP } from "./lib/micHelp";
 import { LIMITS, loadPrefs, loadPresets, savePrefs, savePresets, TOLERANCE_CENTS, TOLERANCE_LABEL, type Prefs, type Tolerance } from "./lib/prefs";
-import { defaultDrum, drumSummary, type Drum, type Head, type UserPreset, TYPES } from "./lib/presets";
+import { defaultDrum, drumSummary, fmtHz, type Drum, type Head, type UserPreset, TYPES } from "./lib/presets";
 import type { DrumType } from "./dsp/ranges";
 import { useWakeLock } from "./lib/wakeLock";
 
@@ -224,7 +224,7 @@ export function App() {
             {drumSummary(drum)}
           </span>
           <span className="drumsel-sub">
-            {drum.lugs} tirants · cible {target.toFixed(0)} Hz
+            {drum.lugs} tirants · cible {fmtHz(target)} Hz
           </span>
         </div>
         <button type="button" className="drumsel-arrow" onClick={() => cycleType(1)} aria-label="Type de fût suivant">

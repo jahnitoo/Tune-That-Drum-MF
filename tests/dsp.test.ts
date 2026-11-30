@@ -89,6 +89,17 @@ describe("center pitch", () => {
     }
   });
 
+  it("fondamentaux de l'accordage rock (grosse caisse 41,2 Hz, tom basse 73,4 Hz) à ±1 cent", () => {
+    // Grosse caisse : modes graves qui tiennent plus longtemps.
+    const kick = DEFAULT_MODES.map((m) => ({ ...m, tau: m.tau * 1.5 }));
+    for (const [type, diameter, f0] of [["kick", 22, 41.2], ["floor", 16, 73.4]] as const) {
+      const { fMin, fMax } = searchRange(type, diameter, "center", f0);
+      const r = single({ f0, modes: kick }, "center", fMin, fMax);
+      expect(r.accepted, `${type}`).toBe(true);
+      expect(Math.abs(cents(r.freq!, f0)), `${type} : ${r.freq}`).toBeLessThan(1);
+    }
+  });
+
   it("le transitoire d'attaque ne pollue pas la mesure", () => {
     // Burst très fort et long, modes aigus très présents au départ.
     const modes = DEFAULT_MODES.map((m, i) => (i === 0 ? m : { ...m, amp: m.amp * 2.5 }));

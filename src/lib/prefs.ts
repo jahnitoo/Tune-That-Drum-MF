@@ -29,7 +29,12 @@ export interface Prefs {
   debug: boolean;
   /** Mesures par tirant (Hz), null = pas encore mesuré. */
   lugFreqs: (number | null)[];
+  /** Version des cibles par défaut (2 = guide Tune-Bot). Sert à migrer les anciennes cibles par défaut. */
+  defaultsVersion: number;
 }
+
+/** Version actuelle des cibles par défaut. */
+export const DEFAULTS_VERSION = 2;
 
 export const LIMITS = {
   diameter: [DIAMETER_MIN, DIAMETER_MAX],
@@ -51,7 +56,16 @@ export const DEFAULT_PREFS: Prefs = {
   deviceId: "",
   debug: false,
   lugFreqs: [],
+  defaultsVersion: DEFAULTS_VERSION,
 };
+
+// Anciennes cibles par défaut (v0.1 à v0.3, estimations personnelles) : center 220 Hz pour une 14",
+// 150 Hz pour un 12", 85 Hz pour un 16", 55 Hz pour une 22", en 1/diamètre ; lug = 1,5 × center.
+const OLD_NOMINAL: Record<DrumType, number> = { snare: 220 * 14, tom: 150 * 12, floor: 85 * 16, kick: 55 * 22 };
+function isOldDefault(type: DrumType, diameter: number, t: Targets): boolean {
+  const c = OLD_NOMINAL[type] / diameter;
+  return t.center === Math.round(c) && t.lug === Math.round(c * 1.5);
+}
 
 export const PREFS_KEY = "drumtuner.prefs.v1";
 
@@ -63,7 +77,11 @@ const num = (v: unknown, [lo, hi]: readonly [number, number], def: number, int =
 const oneOf = <T extends string>(v: unknown, allowed: readonly T[], def: T): T => (allowed.includes(v as T) ? (v as T) : def);
 const bool = (v: unknown, def: boolean) => (typeof v === "boolean" ? v : def);
 
-export function sanitizeDrum(raw: unknown, forceType?: DrumType): Drum {
+/**
+ * `migrate` : remplace les cibles restées aux anciennes valeurs par défaut par celles du guide Tune-Bot.
+ * Les cibles que vous avez modifiées ne sont jamais touchées.
+ */
+export function sanitizeDrum(raw: unknown, forceType?: DrumType, migrate = false): Drum {
   const d = (raw && typeof raw === "object" ? raw : {}) as Partial<Drum> & { targetCenter?: unknown; targetLug?: unknown };
   const type = forceType ?? oneOf<DrumType>(d.type, TYPES, "snare");
   const def = defaultDrum(type);
@@ -72,7 +90,8 @@ export function sanitizeDrum(raw: unknown, forceType?: DrumType): Drum {
   const targets = (h: Head, legacy?: { center: unknown; lug: unknown }): Targets => {
     const base = defaultTargets(type, diameter, h);
     const t = tg[h] ?? legacy ?? {};
-    return { center: num(t.center, LIMITS.target, base.center), lug: num(t.lug, LIMITS.target, base.lug) };
+    const out = { center: num(t.center, LIMITS.target, base.center), lug: num(t.lug, LIMITS.target, base.lug) };
+    return migrate && isOldDefault(type, diameter, out) ? base : out;
   };
   return {
     type,
@@ -87,14 +106,15 @@ export function sanitizeDrum(raw: unknown, forceType?: DrumType): Drum {
 export function sanitizePrefs(raw: unknown): Prefs {
   const p = (raw && typeof raw === "object" ? raw : {}) as Partial<Prefs>;
   const d = DEFAULT_PREFS;
-  const drum = sanitizeDrum(p.drum ?? d.drum);
+  const migrate = !(typeof p.defaultsVersion === "number" && p.defaultsVersion >= DEFAULTS_VERSION);
+  const drum = sanitizeDrum(p.drum ?? d.drum, undefined, migrate);
   const lugFreqs = Array.from({ length: drum.lugs }, (_, i) => {
     const v = Array.isArray(p.lugFreqs) ? p.lugFreqs[i] : null;
     return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
   });
   const rawDrums = (p.drums && typeof p.drums === "object" ? p.drums : {}) as Record<string, unknown>;
   const drums: Partial<Record<DrumType, Drum>> = {};
-  for (const t of TYPES) if (rawDrums[t]) drums[t] = sanitizeDrum(rawDrums[t], t);
+  for (const t of TYPES) if (rawDrums[t]) drums[t] = sanitizeDrum(rawDrums[t], t, migrate);
   return {
     drum,
     drums,
@@ -107,6 +127,7 @@ export function sanitizePrefs(raw: unknown): Prefs {
     deviceId: typeof p.deviceId === "string" ? p.deviceId : "",
     debug: bool(p.debug, d.debug),
     lugFreqs,
+    defaultsVersion: DEFAULTS_VERSION,
   };
 }
 

@@ -48,6 +48,7 @@ Peau non harmonique : modes ≈ f, 1,59f, 2,14f, 2,30f, 2,65f. L'attaque est lar
 - Réglages : un bloc par réglage (titre + valeur à droite, contrôle dessous, séparateur), réglages d'affichage en bas.
 - Tolérance réglable Souple ±6c / Normal ±3c / Strict ±1,5c, **défaut Souple** (validé). Fenêtre d'analyse 300 ms par défaut, réglable 250–400 ms.
 ### Données
+- Cibles par défaut (MVP, un seul accordage) : batterie rock 22 / 14 / 12 / 16 du guide Tune-Bot (© Overtone Labs 2012, https://tune-bot.com/tunebottuningguide.pdf), détail et références dans `src/lib/presets.ts`. Autres configs et variantes d'accordage seulement une fois le MVP validé sur la vraie batterie. Les anciennes cibles par défaut sont migrées (`defaultsVersion`), jamais celles modifiées par l'utilisateur.
 - localStorage, clés versionnées `drumtuner.prefs.v1`, `drumtuner.presets.v1`. Fusion avec les défauts au chargement et bornage de chaque valeur lue.
 - Écran principal : sélecteur de type de fût à flèches (comme le sélecteur d'exercice de Holy Pitch!) + bouton « Réglages » qui ouvre la config du fût ; dessous, bascules Lug / Center et Frappe / Réso. Chaque type garde sa dernière config (`prefs.drums`), chaque peau ses cibles (`drum.targets.batter|reso`). Les anciennes prefs v0.2.0 (`targetCenter`/`targetLug`) sont reprises comme cibles de frappe.
 
