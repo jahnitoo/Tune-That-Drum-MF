@@ -12,7 +12,8 @@ import type { Mode } from "./dsp/detect";
 import { searchRange } from "./dsp/ranges";
 import { MIC_HELP } from "./lib/micHelp";
 import { LIMITS, loadPrefs, loadPresets, savePrefs, savePresets, TOLERANCE_CENTS, TOLERANCE_LABEL, type Prefs, type Tolerance } from "./lib/prefs";
-import { drumSummary, HEAD_LABEL, type UserPreset } from "./lib/presets";
+import { defaultDrum, drumSummary, type Drum, type Head, type UserPreset, TYPES } from "./lib/presets";
+import type { DrumType } from "./dsp/ranges";
 import { useWakeLock } from "./lib/wakeLock";
 
 type Status = "off" | "starting" | "listening" | "analysing";
@@ -25,7 +26,7 @@ interface Measure {
 }
 
 /** Le spectrogramme occupe le reste du premier écran, entre ces bornes (px CSS). */
-const SPECTRO_MIN = 170;
+const SPECTRO_MIN = 140;
 const SPECTRO_MAX = 360;
 const HISTORY = 5;
 
@@ -63,7 +64,7 @@ export function App() {
   const running = status === "listening" || status === "analysing";
   const wake = useWakeLock(running && prefs.keepAwake);
   const { drum, mode } = prefs;
-  const target = mode === "center" ? drum.targetCenter : drum.targetLug;
+  const target = mode === "center" ? drum.targets[drum.head].center : drum.targets[drum.head].lug;
   const tol = TOLERANCE_CENTS[prefs.tolerance];
 
   useEffect(() => savePrefs(prefs), [prefs]);
@@ -152,11 +153,36 @@ export function App() {
     return () => document.removeEventListener("visibilitychange", onVis);
   }, []);
 
+  const clearMeasure = () => {
+    setLast(null);
+    setRejected(null);
+    setHistory([]);
+  };
+
   const setMode = (m: Mode) => {
     if (m === mode) return;
     update({ mode: m });
-    setLast(null);
-    setRejected(null);
+    clearMeasure();
+  };
+
+  /** Autre type de fût : on range la config du fût courant et on reprend celle du type choisi. */
+  const setType = (t: DrumType) => {
+    if (t === drum.type) return;
+    setPrefs((p) => {
+      const next: Drum = p.drums[t] ?? defaultDrum(t);
+      return { ...p, drums: { ...p.drums, [p.drum.type]: p.drum }, drum: next, lugFreqs: Array.from({ length: next.lugs }, () => null) };
+    });
+    setSelectedLug(0);
+    clearMeasure();
+  };
+  const cycleType = (dir: 1 | -1) => setType(TYPES[(TYPES.indexOf(drum.type) + dir + TYPES.length) % TYPES.length]);
+
+  /** Frappe / résonance : chaque peau a ses cibles ; les mesures des tirants repartent de zéro. */
+  const setHead = (h: Head) => {
+    if (h === drum.head) return;
+    update({ drum: { ...drum, head: h }, lugFreqs: prefs.lugFreqs.map(() => null) });
+    setSelectedLug(0);
+    clearMeasure();
   };
 
   const shown = last && last.mode === mode ? last : null;
@@ -187,18 +213,47 @@ export function App() {
         </span>
       </header>
 
-      <div className="top">
-        <button type="button" className="top-drum" onClick={() => setPanelOpen(true)} aria-label="Choisir le fût">
-          <span className="top-drum-main">{drumSummary(drum)}</span>
-          <span className="top-drum-sub">
-            {target.toFixed(0)} Hz · {drum.lugs} tirants · {HEAD_LABEL[drum.head].toLowerCase()}
-          </span>
+      <div className="drumsel">
+        <button type="button" className="drumsel-arrow" onClick={() => cycleType(-1)} aria-label="Type de fût précédent">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+            <path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" strokeWidth="2.2" />
+          </svg>
         </button>
+        <div className="drumsel-name" aria-live="polite">
+          <span className="drumsel-main" data-testid="drum">
+            {drumSummary(drum)}
+          </span>
+          <span className="drumsel-sub">
+            {drum.lugs} tirants · cible {target.toFixed(0)} Hz
+          </span>
+        </div>
+        <button type="button" className="drumsel-arrow" onClick={() => cycleType(1)} aria-label="Type de fût suivant">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+            <path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" strokeWidth="2.2" />
+          </svg>
+        </button>
+        <button type="button" className="drumsel-more" onClick={() => setPanelOpen(true)} aria-label="Plus de réglages du fût">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+            <path d="M4 7h10M18 7h2M4 17h4M12 17h8" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+            <circle cx="16" cy="7" r="2.2" fill="none" stroke="currentColor" strokeWidth="2" />
+            <circle cx="10" cy="17" r="2.2" fill="none" stroke="currentColor" strokeWidth="2" />
+          </svg>
+          <span>Réglages</span>
+        </button>
+      </div>
+
+      <div className="toggles">
         <div className="seg" role="group" aria-label="Mode de mesure">
           {(["lug", "center"] as Mode[]).map((m) => (
             <button key={m} type="button" className={"seg-btn" + (mode === m ? " on" : "")} aria-pressed={mode === m} onClick={() => setMode(m)}>
-              {m === "lug" ? "Lug" : "Center"}
-              <span className="seg-sub">pitch</span>
+              {m === "lug" ? "Lug pitch" : "Center pitch"}
+            </button>
+          ))}
+        </div>
+        <div className="seg" role="group" aria-label="Peau">
+          {(["batter", "reso"] as Head[]).map((h) => (
+            <button key={h} type="button" className={"seg-btn" + (drum.head === h ? " on" : "")} aria-pressed={drum.head === h} onClick={() => setHead(h)}>
+              {h === "batter" ? "Frappe" : "Réso"}
             </button>
           ))}
         </div>
@@ -439,6 +494,7 @@ export function App() {
           drum={drum}
           presets={presets}
           onChange={(d) => update({ drum: d })}
+          onType={setType}
           onSavePreset={(name) => setPresets((ps) => [...ps, { id: `p${Date.now()}`, name, drum }])}
           onDeletePreset={(id) => setPresets((ps) => ps.filter((p) => p.id !== id))}
           onClose={() => setPanelOpen(false)}

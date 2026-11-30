@@ -7,16 +7,24 @@ import { nominalCenterHz, type DrumType } from "../dsp/ranges";
 
 export type Head = "batter" | "reso";
 
+export interface Targets {
+  /** Cible en mode center pitch (Hz). */
+  center: number;
+  /** Cible en mode lug pitch (Hz). */
+  lug: number;
+}
+
 export interface Drum {
   type: DrumType;
   diameter: number;
   lugs: number;
+  /** Peau en cours d'accordage. */
   head: Head;
-  /** Cible en mode center pitch (Hz). */
-  targetCenter: number;
-  /** Cible en mode lug pitch (Hz). */
-  targetLug: number;
+  /** Cibles propres à chaque peau : basculer frappe / résonance ne perd rien. */
+  targets: Record<Head, Targets>;
 }
+
+export const TYPES: DrumType[] = ["snare", "tom", "floor", "kick"];
 
 export const TYPE_LABEL: Record<DrumType, string> = {
   snare: "Caisse claire",
@@ -42,14 +50,18 @@ export const LUG_RATIO = 1.5;
 /** Peau de résonance : même cible que la frappe par défaut (à ajuster selon le son voulu). */
 export const RESO_RATIO = 1;
 
-export function defaultTargets(type: DrumType, diameter: number, head: Head): { targetCenter: number; targetLug: number } {
+export function defaultTargets(type: DrumType, diameter: number, head: Head): Targets {
   const c = nominalCenterHz(type, diameter) * (head === "reso" ? RESO_RATIO : 1);
-  return { targetCenter: Math.round(c), targetLug: Math.round(c * LUG_RATIO) };
+  return { center: Math.round(c), lug: Math.round(c * LUG_RATIO) };
+}
+
+export function defaultAllTargets(type: DrumType, diameter: number): Record<Head, Targets> {
+  return { batter: defaultTargets(type, diameter, "batter"), reso: defaultTargets(type, diameter, "reso") };
 }
 
 export function defaultDrum(type: DrumType = "snare"): Drum {
   const diameter = DEFAULT_DIAMETER[type];
-  return { type, diameter, lugs: defaultLugs(type, diameter), head: "batter", ...defaultTargets(type, diameter, "batter") };
+  return { type, diameter, lugs: defaultLugs(type, diameter), head: "batter", targets: defaultAllTargets(type, diameter) };
 }
 
 export function drumSummary(d: Drum): string {

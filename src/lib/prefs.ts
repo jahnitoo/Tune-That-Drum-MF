@@ -3,7 +3,7 @@
 // pour qu'une ancienne valeur hors limites ne casse rien.
 import type { Mode } from "../dsp/detect";
 import { DIAMETER_MAX, DIAMETER_MIN, type DrumType } from "../dsp/ranges";
-import { defaultDrum, PRESETS_KEY, type Drum, type Head, type UserPreset } from "./presets";
+import { defaultDrum, defaultTargets, PRESETS_KEY, TYPES, type Drum, type Head, type Targets, type UserPreset } from "./presets";
 
 export type Tolerance = "souple" | "normal" | "strict";
 
@@ -12,7 +12,10 @@ export const TOLERANCE_CENTS: Record<Tolerance, number> = { souple: 6, normal: 3
 export const TOLERANCE_LABEL: Record<Tolerance, string> = { souple: "Souple", normal: "Normal", strict: "Strict" };
 
 export interface Prefs {
+  /** Fût en cours. */
   drum: Drum;
+  /** Dernière configuration de chaque type de fût, retrouvée en passant d'un type à l'autre par les flèches. */
+  drums: Partial<Record<DrumType, Drum>>;
   mode: Mode;
   tolerance: Tolerance;
   /** Attente après l'attaque avant la fenêtre d'analyse (ms). */
@@ -38,6 +41,7 @@ export const LIMITS = {
 
 export const DEFAULT_PREFS: Prefs = {
   drum: defaultDrum("snare"),
+  drums: {},
   mode: "center",
   tolerance: "souple",
   skipMs: 40,
@@ -59,17 +63,24 @@ const num = (v: unknown, [lo, hi]: readonly [number, number], def: number, int =
 const oneOf = <T extends string>(v: unknown, allowed: readonly T[], def: T): T => (allowed.includes(v as T) ? (v as T) : def);
 const bool = (v: unknown, def: boolean) => (typeof v === "boolean" ? v : def);
 
-export function sanitizeDrum(raw: unknown): Drum {
-  const d = (raw && typeof raw === "object" ? raw : {}) as Partial<Drum>;
-  const type = oneOf<DrumType>(d.type, ["snare", "tom", "floor", "kick"], "snare");
+export function sanitizeDrum(raw: unknown, forceType?: DrumType): Drum {
+  const d = (raw && typeof raw === "object" ? raw : {}) as Partial<Drum> & { targetCenter?: unknown; targetLug?: unknown };
+  const type = forceType ?? oneOf<DrumType>(d.type, TYPES, "snare");
   const def = defaultDrum(type);
+  const diameter = num(d.diameter, LIMITS.diameter, def.diameter, true);
+  const tg = (d.targets && typeof d.targets === "object" ? d.targets : {}) as Partial<Record<Head, Partial<Targets>>>;
+  const targets = (h: Head, legacy?: { center: unknown; lug: unknown }): Targets => {
+    const base = defaultTargets(type, diameter, h);
+    const t = tg[h] ?? legacy ?? {};
+    return { center: num(t.center, LIMITS.target, base.center), lug: num(t.lug, LIMITS.target, base.lug) };
+  };
   return {
     type,
-    diameter: num(d.diameter, LIMITS.diameter, def.diameter, true),
+    diameter,
     lugs: num(d.lugs, LIMITS.lugs, def.lugs, true),
     head: oneOf<Head>(d.head, ["batter", "reso"], "batter"),
-    targetCenter: num(d.targetCenter, LIMITS.target, def.targetCenter),
-    targetLug: num(d.targetLug, LIMITS.target, def.targetLug),
+    // v0.2.0 stockait une seule paire targetCenter / targetLug : reprise comme cibles de la peau de frappe.
+    targets: { batter: targets("batter", { center: d.targetCenter, lug: d.targetLug }), reso: targets("reso") },
   };
 }
 
@@ -81,8 +92,12 @@ export function sanitizePrefs(raw: unknown): Prefs {
     const v = Array.isArray(p.lugFreqs) ? p.lugFreqs[i] : null;
     return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
   });
+  const rawDrums = (p.drums && typeof p.drums === "object" ? p.drums : {}) as Record<string, unknown>;
+  const drums: Partial<Record<DrumType, Drum>> = {};
+  for (const t of TYPES) if (rawDrums[t]) drums[t] = sanitizeDrum(rawDrums[t], t);
   return {
     drum,
+    drums,
     mode: oneOf<Mode>(p.mode, ["center", "lug"], d.mode),
     tolerance: oneOf<Tolerance>(p.tolerance, ["souple", "normal", "strict"], d.tolerance),
     skipMs: num(p.skipMs, LIMITS.skipMs, d.skipMs, true),

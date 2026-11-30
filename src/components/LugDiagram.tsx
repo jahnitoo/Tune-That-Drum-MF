@@ -43,7 +43,7 @@ export function LugDiagram({ freqs, target, tol, selected, onSelect }: Props) {
         return (
           <g key={i} className={"lugs-pt" + (i === selected ? " sel" : "") + (v ? " " + v : "")} onClick={() => onSelect(i)}>
             {/* Cible tactile large et invisible (≥ 44 px à l'écran). */}
-            <circle cx={x} cy={y} r={22} className="lugs-hit" />
+            <circle cx={x} cy={y} r={24} className="lugs-hit" />
             <circle cx={x} cy={y} r={13} className="lugs-dot" />
             <text x={lx} y={y + 4} className="lugs-dot-txt">
               {c === null ? i + 1 : Math.abs(c) >= 99.5 ? (c > 0 ? "+" : "−") + "99" : formatCents(c).replace("c", "")}

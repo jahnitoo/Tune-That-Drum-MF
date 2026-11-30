@@ -49,6 +49,7 @@ Peau non harmonique : modes ≈ f, 1,59f, 2,14f, 2,30f, 2,65f. L'attaque est lar
 - Tolérance réglable Souple ±6c / Normal ±3c / Strict ±1,5c, **défaut Souple** (validé). Fenêtre d'analyse 300 ms par défaut, réglable 250–400 ms.
 ### Données
 - localStorage, clés versionnées `drumtuner.prefs.v1`, `drumtuner.presets.v1`. Fusion avec les défauts au chargement et bornage de chaque valeur lue.
+- Écran principal : sélecteur de type de fût à flèches (comme le sélecteur d'exercice de Holy Pitch!) + bouton « Réglages » qui ouvre la config du fût ; dessous, bascules Lug / Center et Frappe / Réso. Chaque type garde sa dernière config (`prefs.drums`), chaque peau ses cibles (`drum.targets.batter|reso`). Les anciennes prefs v0.2.0 (`targetCenter`/`targetLug`) sont reprises comme cibles de frappe.
 
 ## Look and feel (identique à Holy Pitch!)
 Tokens : `--bg #131820`, `--surface #19212c`, `--surface-2 #1f2937`, `--well #0b0f15`, `--ink #dfe7f0`, `--muted #8494a8`, `--line #263140`, `--accent #ffb03b`, `--accent-ink #1a1205`, `--accent-soft rgba(255,176,59,.14)`, `--voice #46d2ff`, `--good #3ddc84`, `--warn #ffd166`, `--bad #ff5d5d`. Polices Space Grotesk (400–700) et JetBrains Mono (500, 700).

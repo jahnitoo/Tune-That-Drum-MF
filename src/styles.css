@@ -86,63 +86,92 @@ button:disabled {
   box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.45);
 }
 
-/* ---------- Ligne du haut : fût + mode ---------- */
-.top {
+/* ---------- Sélecteur de fût (flèches, comme le sélecteur d'exercice de Holy Pitch!) ---------- */
+.drumsel {
   display: flex;
-  gap: 8px;
+  align-items: center;
+  gap: 6px;
   height: 52px;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
 }
-.top-drum {
+.drumsel-arrow {
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--ink);
+  display: grid;
+  place-items: center;
+}
+.drumsel-name {
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  justify-content: center;
-  align-items: flex-start;
-  padding: 0 14px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
-  text-align: left;
+  align-items: center;
+  text-align: center;
 }
-.top-drum-main {
-  font: 700 17px/1.2 var(--font-display);
+.drumsel-main {
+  font: 700 18px/1.2 var(--font-display);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 100%;
 }
-.top-drum-sub {
+.drumsel-sub {
   font: 500 11px/1.3 var(--font-mono);
   color: var(--muted);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 100%;
+}
+.drumsel-more {
+  flex: 0 0 auto;
+  height: 44px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  background: transparent;
+  color: var(--accent);
+  font-weight: 600;
+  font-size: 13px;
+}
+
+/* ---------- Bascules mode / peau ---------- */
+.toggles {
+  display: flex;
+  gap: 8px;
+  height: 44px;
 }
 .seg {
   display: flex;
-  flex: 0 0 auto;
   padding: 3px;
   gap: 3px;
   border: 1px solid var(--line);
-  border-radius: 26px;
+  border-radius: 22px;
   background: var(--surface);
 }
+.seg:first-child {
+  flex: 1.6 1 0;
+}
+.seg:last-child {
+  flex: 1 1 0;
+}
 .seg-btn {
-  width: 70px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
+  flex: 1 1 0;
+  min-width: 0;
   border: 0;
-  border-radius: 22px;
+  border-radius: 19px;
   background: transparent;
   color: var(--muted);
-  font: 700 15px/1.1 var(--font-display);
-}
-.seg-sub {
-  font: 500 10px/1 var(--font-mono);
+  font: 700 14px/1 var(--font-display);
+  white-space: nowrap;
 }
 .seg-btn.on {
   background: var(--accent);
@@ -151,7 +180,7 @@ button:disabled {
 
 /* ---------- Mesure ---------- */
 .ro {
-  height: 96px;
+  height: 88px;
   padding: 8px 14px;
   display: flex;
   flex-direction: column;
@@ -163,7 +192,7 @@ button:disabled {
   gap: 6px;
 }
 .ro-freq {
-  font: 700 50px/1 var(--font-mono);
+  font: 700 46px/1 var(--font-mono);
   color: var(--voice);
   letter-spacing: -0.03em;
   min-width: 5.2ch;
@@ -235,7 +264,7 @@ button:disabled {
 
 /* ---------- Cents-mètre ---------- */
 .meter-well {
-  height: 84px;
+  height: 80px;
   padding: 10px 12px 6px;
 }
 .meter {
@@ -323,7 +352,7 @@ button:disabled {
 
 /* ---------- Zone tirants / historique ---------- */
 .zone {
-  height: 212px;
+  height: 204px;
   padding: 6px 10px;
   overflow: hidden;
 }
@@ -340,9 +369,9 @@ button:disabled {
   height: 100%;
 }
 .lugs-svg {
-  flex: 0 0 200px;
-  width: 200px;
-  height: 200px;
+  flex: 0 0 190px;
+  width: 190px;
+  height: 190px;
   overflow: visible;
 }
 .lugs-rim {
@@ -431,7 +460,7 @@ button:disabled {
 .hist-row {
   display: flex;
   justify-content: space-between;
-  height: 30px;
+  height: 29px;
   align-items: center;
   border-bottom: 1px solid var(--line);
   font: 500 17px var(--font-mono);

@@ -23,7 +23,8 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
   try {
     const ctx = await browser.newContext({ viewport: { width: 412, height: 780 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true, ignoreHTTPSErrors: true });
     await ctx.addInitScript({ path: path.join(__dirname, "fakeMic.js") });
-    // Préférences de départ : caisse claire 14", cible center 200 Hz, cible lug 300 Hz, debug actif.
+    // Préférences de départ au format v0.2.0 (une seule paire de cibles) : vérifie aussi la reprise
+    // des anciennes données. Caisse claire 14", cible center 200 Hz, cible lug 300 Hz, debug actif.
     await ctx.addInitScript(() => {
       if (!localStorage.getItem("drumtuner.prefs.v1"))
         localStorage.setItem(
@@ -52,10 +53,10 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
     await page.screenshot({ path: path.join(OUT, "1-accueil.png") });
 
     // Rien ne bouge au démarrage du micro.
-    const before = await page.evaluate(() => [".top", ".ro", ".meter-well", ".zone", ".mic", ".spectro"].map((s) => JSON.stringify(document.querySelector(s).getBoundingClientRect())));
+    const before = await page.evaluate(() => [".drumsel", ".toggles", ".ro", ".meter-well", ".zone", ".mic", ".spectro"].map((s) => JSON.stringify(document.querySelector(s).getBoundingClientRect())));
     await page.tap(".mic-btn");
     await page.waitForFunction(() => document.querySelector(".mic-label").textContent.includes("Arrêter"));
-    const after = await page.evaluate(() => [".top", ".ro", ".meter-well", ".zone", ".mic", ".spectro"].map((s) => JSON.stringify(document.querySelector(s).getBoundingClientRect())));
+    const after = await page.evaluate(() => [".drumsel", ".toggles", ".ro", ".meter-well", ".zone", ".mic", ".spectro"].map((s) => JSON.stringify(document.querySelector(s).getBoundingClientRect())));
     check(JSON.stringify(before) === JSON.stringify(after), "aucun bloc ne bouge au démarrage du micro");
 
     // --- Center pitch : 200 Hz joué, cible 200 Hz → ACCORDÉ. ---
@@ -80,7 +81,7 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
 
     // --- Lug pitch : cible 300 Hz, coups à 297 Hz (−17 c) sur les tirants successifs. ---
     await page.evaluate(() => (window.__fakeF0 = 297));
-    await page.tap(".seg-btn:has-text('Lug')");
+    await page.tap(".seg-btn:has-text('Lug pitch')");
     await layout("lug, micro actif");
     await page.tap(".lugs-pt >> nth=0");
     const hits0 = await page.evaluate(() => window.__fakeHits);
@@ -92,21 +93,52 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
     check(selIdx >= 1, `passage auto au tirant suivant (sélection sur le tirant ${selIdx + 1})`);
     await page.screenshot({ path: path.join(OUT, "4-lug.png") });
 
+    // --- Sélecteur de fût par flèches, avec mémoire par type. ---
+    const drumName = () => page.textContent("[data-testid=drum]");
+    check((await drumName()) === 'Caisse claire 14"', "reprise des anciennes prefs : caisse claire 14\"");
+    const box0 = JSON.stringify(await page.evaluate(() => document.querySelector(".drumsel").getBoundingClientRect()));
+    await page.tap("[aria-label='Type de fût suivant']");
+    check((await drumName()) === 'Tom 12"', "flèche suivante : Tom 12\"");
+    await page.tap("[aria-label='Type de fût suivant']");
+    await page.tap("[aria-label='Type de fût suivant']");
+    check((await drumName()) === 'Grosse caisse 22"', "flèche suivante x3 : Grosse caisse 22\"");
+    await page.tap("[aria-label='Type de fût suivant']");
+    check((await drumName()) === 'Caisse claire 14"', "retour en boucle à la caisse claire");
+    const box1 = JSON.stringify(await page.evaluate(() => document.querySelector(".drumsel").getBoundingClientRect()));
+    check(box0 === box1, "le sélecteur ne bouge pas quand le nom change");
+    check((await page.textContent(".ro-target")).includes("300.0"), "caisse claire retrouvée avec sa cible lug 300 Hz (mémoire par type)");
+    await page.tap("[aria-label='Type de fût précédent']");
+    check((await drumName()) === 'Grosse caisse 22"', "flèche précédente : grosse caisse");
+    await page.tap("[aria-label='Type de fût suivant']");
+
+    // --- Bascule frappe / résonance : chaque peau a ses cibles. ---
+    await page.tap(".seg-btn:has-text('Réso')");
+    await page.tap(".drumsel-more");
+    for (let i = 0; i < 2; i++) await page.tap("[aria-label='Cible lug +10']");
+    await page.tap(".dp-ok");
+    const resoTarget = await page.textContent(".ro-target");
+    await page.tap(".seg-btn:has-text('Frappe')");
+    const batterTarget = await page.textContent(".ro-target");
+    check(batterTarget.includes("300.0") && resoTarget !== batterTarget, `cibles séparées : frappe ${batterTarget}, réso ${resoTarget}`);
+    await layout("après bascules");
+    await page.screenshot({ path: path.join(OUT, "4b-selecteur.png") });
+
     // --- Panneau du fût et preset. ---
-    await page.tap(".top-drum");
+    await page.tap(".drumsel-more");
+    check((await page.textContent(".dp-title")) === "Réglages du fût", "bouton Réglages : ouvre le panneau du fût");
     await page.tap(".pill:has-text('Tom basse')");
     check((await page.textContent(".dp-sheet")).includes('16"'), "tom basse : diamètre 16\" par défaut");
     await page.fill(".dp-save-input", "Floor 16 test");
     await page.tap(".dp-save .pill");
     check((await page.textContent(".dp-presets")).includes("Floor 16 test"), "preset enregistré");
-    await page.screenshot({ path: path.join(OUT, "5-panneau.png"), fullPage: true });
+    await page.screenshot({ path: path.join(OUT, "5-panneau.png") });
     await page.tap(".dp-ok");
-    check((await page.textContent(".top-drum-main")).includes("Tom basse"), "fût affiché en haut après fermeture");
+    check((await drumName()).includes("Tom basse"), "fût affiché en haut après fermeture");
 
     // Persistance après rechargement.
     await page.reload();
     await page.waitForSelector(".mic-btn");
-    check((await page.textContent(".top-drum-main")).includes("Tom basse 16"), "réglages conservés après rechargement");
+    check((await drumName()).includes("Tom basse 16"), "réglages conservés après rechargement");
     const stored = await page.evaluate(() => JSON.parse(localStorage.getItem("drumtuner.presets.v1")));
     check(stored.length === 1 && stored[0].name === "Floor 16 test", "preset conservé après rechargement");
 
@@ -116,7 +148,7 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
     );
     await page.reload();
     await page.waitForSelector(".mic-btn");
-    check((await page.textContent(".top-drum-main")) === 'Caisse claire 26"', "prefs corrompues : bornées (diamètre 26\")");
+    check((await page.textContent("[data-testid=drum]")) === 'Caisse claire 26"', "prefs corrompues : bornées (diamètre 26\")");
 
     check(errors.length === 0, `aucune erreur JS (${errors.join(" | ")})`);
   } finally {
