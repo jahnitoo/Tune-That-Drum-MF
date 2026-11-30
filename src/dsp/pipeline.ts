@@ -1,0 +1,147 @@
+// Chaîne complète sur un flux d'échantillons : attaque → attente → fenêtre de decay → analyse.
+// Alimentée par blocs (128 échantillons depuis l'AudioWorklet, ou n'importe quelle taille en test).
+// Tourne dans un Web Worker en production : aucune dépendance au DOM.
+import { analyzeDecay, type Detection, type Mode } from "./detect";
+import { DEFAULT_ONSET, OnsetDetector, type OnsetOptions } from "./onset";
+
+export interface HitConfig {
+  sampleRate: number;
+  mode: Mode;
+  fMin: number;
+  fMax: number;
+  /** Attente après l'attaque, le temps que le transitoire large bande s'éteigne (ms). */
+  skipMs: number;
+  /** Durée de l'extrait de decay analysé (ms), 250 à 400. */
+  windowMs: number;
+  /** Confiance minimale pour accepter une mesure (en dessous : on ne met pas à jour l'affichage). */
+  minConfidence: number;
+  fftSize: number;
+  onset: OnsetOptions;
+}
+
+export const DEFAULT_HIT: Omit<HitConfig, "sampleRate" | "mode" | "fMin" | "fMax"> = {
+  skipMs: 40,
+  windowMs: 300,
+  minConfidence: 0.4,
+  fftSize: 65536,
+  onset: DEFAULT_ONSET,
+};
+
+export interface HitResult extends Detection {
+  /** Mesure retenue (confiance suffisante). Sinon l'affichage garde la mesure précédente. */
+  accepted: boolean;
+  /** Index (en échantillons depuis le début du flux) de la trame où l'attaque a été vue. */
+  onsetSample: number;
+  /** Index du dernier échantillon de l'extrait analysé. */
+  endSample: number;
+  /** Temps de calcul de l'analyse (ms). */
+  computeMs: number;
+  /** RMS de la trame d'attaque et plancher de bruit à ce moment (debug). */
+  peakRms: number;
+  noiseRms: number;
+}
+
+const HOP_MS = 5;
+
+export class HitAnalyzer {
+  private cfg: HitConfig;
+  private onset: OnsetDetector;
+  private hop: Float32Array;
+  private hopFill = 0;
+  /** Échantillons depuis le début du flux. */
+  private pos = 0;
+  /** Capture en cours après une attaque (null = en attente d'un coup). */
+  private cap: { buf: Float32Array; fill: number; onsetSample: number; peakRms: number; noiseRms: number } | null = null;
+
+  constructor(cfg: Partial<HitConfig> & Pick<HitConfig, "sampleRate" | "mode" | "fMin" | "fMax">) {
+    this.cfg = { ...DEFAULT_HIT, ...cfg };
+    this.onset = new OnsetDetector(this.cfg.onset);
+    this.hop = new Float32Array(Math.round((this.cfg.sampleRate * HOP_MS) / 1000));
+  }
+
+  /** Change mode, plage, fenêtre… Une capture en cours est abandonnée. */
+  configure(patch: Partial<HitConfig>): void {
+    this.cfg = { ...this.cfg, ...patch };
+    this.cap = null;
+  }
+
+  get config(): Readonly<HitConfig> {
+    return this.cfg;
+  }
+
+  get noiseFloor(): number {
+    return this.onset.noiseFloor;
+  }
+
+  /** Nombre d'échantillons de l'extrait à capturer (attente + fenêtre), plafonné à la FFT. */
+  private get need(): { skip: number; win: number } {
+    const sr = this.cfg.sampleRate;
+    return {
+      skip: Math.round((sr * this.cfg.skipMs) / 1000),
+      win: Math.min(this.cfg.fftSize, Math.round((sr * this.cfg.windowMs) / 1000)),
+    };
+  }
+
+  /** Ajoute un bloc d'échantillons. Renvoie les coups dont l'analyse s'est terminée dans ce bloc. */
+  push(block: Float32Array): HitResult[] {
+    const out: HitResult[] = [];
+    for (let i = 0; i < block.length; i++) {
+      this.hop[this.hopFill++] = block[i];
+      if (this.hopFill === this.hop.length) {
+        const r = this.onHop(this.pos + i + 1 - this.hop.length);
+        if (r) out.push(r);
+        this.hopFill = 0;
+      }
+    }
+    this.pos += block.length;
+    return out;
+  }
+
+  /** Une trame de 5 ms complète, commençant à l'échantillon `start`. */
+  private onHop(start: number): HitResult | null {
+    const h = this.hop;
+    let s = 0;
+    for (let i = 0; i < h.length; i++) s += h[i] * h[i];
+    const rms = Math.sqrt(s / h.length);
+    const tMs = (start / this.cfg.sampleRate) * 1000;
+
+    const noiseBefore = this.onset.noiseFloor;
+    if (this.onset.push(rms, tMs)) {
+      // Nouveau coup : on (re)démarre la capture, même si une autre était en cours (le dernier coup gagne).
+      const { skip, win } = this.need;
+      this.cap = { buf: new Float32Array(skip + win), fill: 0, onsetSample: start, peakRms: rms, noiseRms: noiseBefore };
+    }
+    const cap = this.cap;
+    if (!cap) return null;
+
+    cap.peakRms = Math.max(cap.peakRms, rms);
+    const n = Math.min(h.length, cap.buf.length - cap.fill);
+    cap.buf.set(h.subarray(0, n), cap.fill);
+    cap.fill += n;
+    if (cap.fill < cap.buf.length) return null;
+
+    this.cap = null;
+    const { skip } = this.need;
+    const t0 = now();
+    const det = analyzeDecay(cap.buf.subarray(skip), {
+      sampleRate: this.cfg.sampleRate,
+      mode: this.cfg.mode,
+      fMin: this.cfg.fMin,
+      fMax: this.cfg.fMax,
+      fftSize: this.cfg.fftSize,
+    });
+    return {
+      ...det,
+      accepted: det.freq !== null && det.confidence >= this.cfg.minConfidence,
+      onsetSample: cap.onsetSample,
+      endSample: start + n - 1,
+      computeMs: now() - t0,
+      peakRms: cap.peakRms,
+      noiseRms: cap.noiseRms,
+    };
+  }
+}
+
+function now(): number {
+  return typeof performance !== "undefined" ? performance.now() : Date.now();
+}
