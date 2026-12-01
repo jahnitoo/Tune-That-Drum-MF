@@ -39,6 +39,7 @@ function onSamples(block: Float32Array) {
       accepted: r.accepted,
       reason: r.reason,
       peaks: r.peaks.slice(0, 12),
+      bands: r.bands.map((b) => ({ h: b.h, freq: b.freq, confidence: b.confidence, accepted: b.accepted, reason: b.reason })),
       computeMs: r.computeMs,
       wallMs: performance.now() - onsetAt,
       peakRms: r.peakRms,

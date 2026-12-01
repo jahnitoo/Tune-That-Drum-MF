@@ -36,3 +36,46 @@ describe("migration des anciennes cibles par défaut", () => {
     expect(p.drum.targets.batter).toEqual(t);
   });
 });
+
+describe("sélection d'harmoniques et réglages de la v0.7.0", () => {
+  it("six sélections proposées, triées ; combinaisons libellées H1 & H2…", async () => {
+    const { HARMONIC_SETS, harmonicsLabel } = await import("../src/lib/presets");
+    expect(HARMONIC_SETS).toEqual([[1], [2], [3], [1, 2], [2, 3], [1, 2, 3]]);
+    expect(HARMONIC_SETS.map(harmonicsLabel)).toEqual(["H1", "H2", "H3", "H1 & H2", "H2 & H3", "H1 & H2 & H3"]);
+  });
+  it("la sélection est mémorisée avec le fût, triée, sans doublon, jamais vide", () => {
+    const p = sanitizePrefs({ drum: { type: "kick", diameter: 22, harmonics: [3, 2, 3] } });
+    expect(p.drum.harmonics).toEqual([2, 3]);
+    expect(sanitizePrefs({ drum: { type: "kick", harmonics: [] } }).drum.harmonics).toEqual([1]);
+    expect(sanitizePrefs({ drum: { type: "kick", harmonics: [9, "x"] } }).drum.harmonics).toEqual([1]);
+    expect(sanitizePrefs({ drums: { tom: { type: "tom", harmonics: [1, 2, 3] } } }).drums.tom?.harmonics).toEqual([1, 2, 3]);
+  });
+  it("ancien réglage à une seule harmonique (v0.5 / v0.6) repris", () => {
+    expect(sanitizePrefs({ drum: { type: "snare", harmonic: 2 } }).drum.harmonics).toEqual([2]);
+    expect(sanitizePrefs({ drum: { type: "snare", harmonic: 7 } }).drum.harmonics).toEqual([1]);
+    expect(defaultDrum("kick").harmonics).toEqual([1]);
+  });
+  it("3 frappes par défaut ; l'ancien défaut (5) est migré, un choix explicite est conservé", () => {
+    expect(sanitizePrefs({}).hitsRequired).toBe(3);
+    expect(sanitizePrefs({ defaultsVersion: 2, hitsRequired: 5 }).hitsRequired).toBe(3);
+    expect(sanitizePrefs({ hitsRequired: 5 }).hitsRequired).toBe(3); // très anciennes prefs sans version
+    expect(sanitizePrefs({ defaultsVersion: 2, hitsRequired: 4 }).hitsRequired).toBe(4);
+    expect(sanitizePrefs({ defaultsVersion: 3, hitsRequired: 5 }).hitsRequired).toBe(5);
+    expect(sanitizePrefs({ defaultsVersion: 3, hitsRequired: 99 }).hitsRequired).toBe(8);
+    expect(sanitizePrefs({ defaultsVersion: 3, hitsRequired: 1 }).hitsRequired).toBe(2);
+    expect(sanitizePrefs({}).defaultsVersion).toBe(DEFAULTS_VERSION);
+    expect(DEFAULTS_VERSION).toBe(3);
+  });
+  it("la migration des cibles ne se rejoue pas : des valeurs tapées à la main restent, une fois en v2 ou plus", () => {
+    const t = { center: 220, lug: 330 };
+    const p = sanitizePrefs({ defaultsVersion: 3, drum: { type: "snare", diameter: 14, targets: { batter: t, reso: t } } });
+    expect(p.drum.targets.batter).toEqual(t);
+  });
+  it("décalage du rythme de frappe : borné et arrondi à 50 ms", () => {
+    expect(sanitizePrefs({}).tempoOffsetMs).toBe(0);
+    expect(sanitizePrefs({ tempoOffsetMs: 130 }).tempoOffsetMs).toBe(150);
+    expect(sanitizePrefs({ tempoOffsetMs: -9999 }).tempoOffsetMs).toBe(-300);
+    expect(sanitizePrefs({ tempoOffsetMs: 9999 }).tempoOffsetMs).toBe(700);
+    expect(sanitizePrefs({ tempoOffsetMs: "x" }).tempoOffsetMs).toBe(0);
+  });
+});

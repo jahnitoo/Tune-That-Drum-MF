@@ -1,7 +1,9 @@
 // Chaîne complète sur un flux d'échantillons : attaque → attente → fenêtre de decay → analyse.
 // Alimentée par blocs (128 échantillons depuis l'AudioWorklet, ou n'importe quelle taille en test).
 // Tourne dans un Web Worker en production : aucune dépendance au DOM.
-import { analyzeDecay, type Detection, type Mode } from "./detect";
+import { analyzeBands, type Detection, type Mode } from "./detect";
+import type { Peak } from "./peaks";
+import type { Band } from "./ranges";
 import { BandFilter } from "./filter";
 import { DEFAULT_ONSET, OnsetDetector, type OnsetOptions } from "./onset";
 
@@ -20,6 +22,21 @@ export interface HitConfig {
   onset: OnsetOptions;
   /** Coupures HPF / LPF appliquées avant tout le reste ; null = signal brut (mode diagnostic). */
   filter: { hpf: number; lpf: number } | null;
+  /**
+   * Plages par harmonique (harmoniques combinées). null = une seule plage [fMin ; fMax].
+   * Chaque frappe est alors analysée dans toutes les plages à partir d'une seule FFT.
+   */
+  bands: Band[] | null;
+}
+
+/** Résultat de la détection dans une plage (une harmonique). */
+export interface BandResult {
+  h: number;
+  freq: number | null;
+  confidence: number;
+  accepted: boolean;
+  reason?: string;
+  peaks: Peak[];
 }
 
 export const DEFAULT_HIT: Omit<HitConfig, "sampleRate" | "mode" | "fMin" | "fMax"> = {
@@ -29,11 +46,14 @@ export const DEFAULT_HIT: Omit<HitConfig, "sampleRate" | "mode" | "fMin" | "fMax
   fftSize: 65536,
   onset: DEFAULT_ONSET,
   filter: null,
+  bands: null,
 };
 
 export interface HitResult extends Detection {
   /** Mesure retenue (confiance suffisante). Sinon l'affichage garde la mesure précédente. */
   accepted: boolean;
+  /** Un résultat par plage analysée (un seul sans harmoniques combinées). */
+  bands: BandResult[];
   /** Index (en échantillons depuis le début du flux) de la trame où l'attaque a été vue. */
   onsetSample: number;
   /** Index du dernier échantillon de l'extrait analysé. */
@@ -157,17 +177,30 @@ export class HitAnalyzer {
     this.cap = null;
     const { skip } = this.need;
     const t0 = now();
-    const det = analyzeDecay(cap.buf.subarray(skip), {
-      sampleRate: this.cfg.sampleRate,
-      mode: this.cfg.mode,
-      fMin: this.cfg.fMin,
-      fMax: this.cfg.fMax,
-      fftSize: this.cfg.fftSize,
-      band: this.cfg.filter,
-    });
+    const specs: Band[] = this.cfg.bands ?? [{ h: 1, fMin: this.cfg.fMin, fMax: this.cfg.fMax }];
+    const dets = analyzeBands(
+      cap.buf.subarray(skip),
+      { sampleRate: this.cfg.sampleRate, mode: this.cfg.mode, fftSize: this.cfg.fftSize, band: this.cfg.filter },
+      specs,
+    );
+    const bands: BandResult[] = dets.map((d, i) => ({
+      h: specs[i].h,
+      freq: d.freq,
+      confidence: d.confidence,
+      accepted: d.freq !== null && d.confidence >= this.cfg.minConfidence,
+      reason: d.reason,
+      peaks: d.peaks,
+    }));
+    // Résultat « principal » : la plage acceptée la plus fiable, à défaut la première.
+    const accepted = bands.filter((b) => b.accepted);
+    const primary = accepted.length ? accepted.reduce((a, b) => (b.confidence > a.confidence ? b : a)) : bands[0];
     return {
-      ...det,
-      accepted: det.freq !== null && det.confidence >= this.cfg.minConfidence,
+      freq: primary.freq,
+      confidence: primary.confidence,
+      reason: primary.reason,
+      peaks: primary.peaks,
+      accepted: accepted.length > 0,
+      bands,
       onsetSample: cap.onsetSample,
       endSample: start + n - 1,
       computeMs: now() - t0,

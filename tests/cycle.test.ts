@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ACQ_WINDOW_MS, FREEZE_MS, MeasureCycle } from "../src/dsp/cycle";
+import { ACQ_WINDOW_MS, FREEZE_MS, MeasureCycle, SLIDE_EXTRA } from "../src/dsp/cycle";
 import { analyzeHits, median, type StabHit } from "../src/dsp/stabilizer";
 
 const hit = (freq: number, at = 0, confidence = 0.9): StabHit => ({ freq, confidence, at });
@@ -28,31 +28,51 @@ describe("stabilisation sur plusieurs frappes", () => {
     expect(b.median).toBeCloseTo(160.25, 2);
   });
   it("aucune frappe : rien", () => {
-    expect(analyzeHits([], 0.02)).toEqual({ coherent: [], outliers: [], median: null });
+    expect(analyzeHits([], 0.02)).toEqual({ coherent: [], outliers: [], median: null, parts: [] });
   });
 });
 
 describe("cycle de mesure autonome", () => {
   const feed = (c: MeasureCycle, freqs: number[], t0 = 0, step = 1500) => freqs.map((f, i) => c.onHit(ok(f), t0 + i * step, t0 + i * step + 340));
 
-  it("seuil par défaut : 5 frappes cohérentes, rien d'affiché avant", () => {
+  it("seuil par défaut : 3 frappes cohérentes, rien d'affiché avant", () => {
     const c = new MeasureCycle();
-    const out = feed(c, [200, 200.5, 199.5, 200.2]);
-    expect(out).toEqual(["added", "added", "added", "added"]);
+    expect(feed(c, [200, 200.5])).toEqual(["added", "added"]);
     expect(c.view(10000).result).toBeNull();
-    expect(c.view(10000).coherent).toHaveLength(4);
-    expect(c.onHit(ok(200.1), 6000, 6340)).toBe("stabilized");
-    const v = c.view(6340);
+    expect(c.view(10000).coherent).toHaveLength(2);
+    expect(c.onHit(ok(199.8), 3000, 3340)).toBe("stabilized");
+    const v = c.view(3340);
     expect(v.phase).toBe("frozen");
-    expect(v.result).toBeCloseTo(200.1, 6); // médiane des 5
+    expect(v.result).toBeCloseTo(200, 6); // médiane des 3
   });
 
   it("une valeur aberrante ne compte pas et n'empêche pas la stabilisation", () => {
     const c = new MeasureCycle();
-    const out = feed(c, [200, 200.4, 262, 199.8, 200.2, 200.1]);
-    expect(out.slice(0, 5)).toEqual(["added", "added", "added", "added", "added"]);
-    expect(out[5]).toBe("stabilized");
+    const out = feed(c, [200, 200.4, 262, 199.8]);
+    expect(out).toEqual(["added", "added", "added", "stabilized"]);
     expect(c.view(0).outliers.map((h) => h.freq)).toEqual([262]);
+    expect(c.view(0).result).toBeCloseTo(200, 6);
+  });
+
+  it("le seuil reste réglable (5 frappes)", () => {
+    const c = new MeasureCycle({ required: 5 });
+    expect(feed(c, [200, 200.5, 199.5, 200.2])).toEqual(["added", "added", "added", "added"]);
+    expect(c.onHit(ok(200.1), 6000, 6340)).toBe("stabilized");
+  });
+
+  it("fenêtre glissante : une frappe ratée ne force pas à recommencer", () => {
+    const c = new MeasureCycle();
+    expect(feed(c, [200, 262, 200.3, 199.8])).toEqual(["added", "added", "added", "stabilized"]);
+  });
+
+  it("fenêtre glissante : les plus vieilles frappes sortent quand de nouvelles arrivent", () => {
+    expect(SLIDE_EXTRA).toBe(2);
+    const c = new MeasureCycle(); // fenêtre de 3 + 2 = 5 frappes
+    // 100, 100,2 et 100,1 sont cohérentes, mais trop espacées : la première est sortie de la fenêtre au 6e coup.
+    const out = feed(c, [100, 100.2, 150, 200, 250, 100.1]);
+    expect(out[5]).toBe("added");
+    expect(c.view(0).coherent).toHaveLength(2);
+    expect(c.view(0).coherent.map((h) => h.freq).sort()).toEqual([100.1, 100.2]);
   });
 
   it("les frappes rejetées par le détecteur (confiance faible) ne comptent pas", () => {

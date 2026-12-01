@@ -28,7 +28,9 @@ src/dsp/          module pur, sans DOM, testé
   onset.ts        détection de coup (seuil adaptatif, période réfractaire)
   filter.ts       HPF / LPF Butterworth ordre 4
   stabilizer.ts   groupe de frappes cohérentes, médiane, valeurs aberrantes
-  cycle.ts        cycle autonome : acquisition, valeur figée 3 s, purge
+  cycle.ts        cycle autonome : fenêtre glissante, valeur figée 3 s, purge
+  combine.ts      harmoniques combinées : écart médian des harmoniques détectées
+  tempo.ts        rythme de frappe conseillé (diode)
   pipeline.ts     flux d'échantillons → filtres → coups analysés
   ranges.ts       plage de recherche et coupures de filtre par fût, mode, harmonique
   cents.ts        cents, noms de notes

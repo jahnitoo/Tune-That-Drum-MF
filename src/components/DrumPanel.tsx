@@ -2,7 +2,7 @@
 import { useState } from "react";
 import type { DrumType } from "../dsp/ranges";
 import { LIMITS } from "../lib/prefs";
-import { defaultAllTargets, defaultTargets, fmtHz, frequencyTable, HEAD_LABEL, TYPE_LABEL, TYPES, type Drum, type Targets, type UserPreset } from "../lib/presets";
+import { defaultAllTargets, defaultTargets, fmtHz, frequencyTable, harmonicsLabel, HEAD_LABEL, TYPE_LABEL, TYPES, type Drum, type Targets, type UserPreset } from "../lib/presets";
 import { Stepper } from "./Stepper";
 
 interface Props {
@@ -95,7 +95,7 @@ export function DrumPanel({ drum, presets, onChange, onType, onSavePreset, onDel
         <div className="set-block">
           <div className="set-row">
             <span className="set-label">Fréquences de référence</span>
-            <span className="set-value">H{drum.harmonic} actif</span>
+            <span className="set-value">{harmonicsLabel(drum.harmonics)} actif</span>
           </div>
           <table className="dp-table" data-testid="freq-table">
             <thead>
@@ -110,16 +110,17 @@ export function DrumPanel({ drum, presets, onChange, onType, onSavePreset, onDel
               {frequencyTable(drum).map((r) => (
                 <tr key={r.key}>
                   <th scope="row">{r.label}</th>
-                  <td className={drum.harmonic === 1 ? "on" : ""}>{fmtHz(r.h1)}</td>
-                  <td className={drum.harmonic === 2 ? "on" : ""}>{fmtHz(r.h2)}</td>
-                  <td className={drum.harmonic === 3 ? "on" : ""}>{fmtHz(r.h3)}</td>
+                  <td className={drum.harmonics.includes(1) ? "on" : ""}>{fmtHz(r.h1)}</td>
+                  <td className={drum.harmonics.includes(2) ? "on" : ""}>{fmtHz(r.h2)}</td>
+                  <td className={drum.harmonics.includes(3) ? "on" : ""}>{fmtHz(r.h3)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
           <p className="set-note">
             Références théoriques en Hz. Les modes d’une peau ne sont pas des multiples exacts du fondamental : sur H2 ou H3, l’appli mesure la composante réellement présente
-            dans cette zone et affiche l’écart à la référence. Choisissez H2 ou H3 sur l’écran principal quand le micro n’entend pas les graves.
+            dans cette zone et affiche l’écart à la référence. Choisissez H2 ou H3 sur l’écran principal quand le micro n’entend pas les graves. Les combinaisons (H1 & H2, H2 & H3, H1 & H2 & H3) mesurent plusieurs harmoniques sur chaque frappe et
+            retiennent l’écart médian : si une harmonique manque ou s’écarte, les autres tiennent la mesure.
           </p>
         </div>
 

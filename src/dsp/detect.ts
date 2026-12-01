@@ -8,7 +8,7 @@
 //   Bonus de confiance s'il existe un pic vers 1,59f (la signature d'une peau).
 // - Lug pitch (tap près du bord devant un tirant) : le pic dominant de la plage.
 import { bandMax, findPeaks, medianDb, type Peak } from "./peaks";
-import { spectrumDb } from "./spectrum";
+import { spectrumDb, type Spectrum } from "./spectrum";
 
 export type Mode = "center" | "lug";
 
@@ -51,17 +51,31 @@ const MIN_ABOVE_FLOOR = 15;
 
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 
-export function analyzeDecay(x: Float32Array, o: DetectOptions): Detection {
-  const fftSize = o.fftSize ?? 65536;
-  const full = spectrumDb(x, o.sampleRate, fftSize);
+/** Options communes à toutes les plages d'une même frappe. */
+type SharedOptions = Omit<DetectOptions, "fMin" | "fMax">;
+
+export interface BandRange {
+  fMin: number;
+  fMax: number;
+}
+
+/** Spectres partagés par toutes les plages : un seul calcul de FFT par frappe, quel que soit le nombre d'harmoniques. */
+interface Spectra {
+  full: Spectrum;
+  /** Spectre de la seconde moitié de l'extrait (persistance), calculé seulement si un mode center le demande. */
+  late: () => Spectrum;
+}
+
+function selectInBand(sp: Spectra, o: SharedOptions, fMin: number, fMax: number): Detection {
+  const full = sp.full;
   // On cherche les pics jusqu'à 1,7·fMax pour pouvoir vérifier la présence du mode 1,1.
-  let upper = Math.min(o.sampleRate / 2 - 1, o.fMax * 1.7);
+  let upper = Math.min(o.sampleRate / 2 - 1, fMax * 1.7);
   if (o.band) upper = Math.min(upper, o.band.lpf);
-  const all = findPeaks(full, o.fMin, upper);
-  const inRange = all.filter((p) => p.freq >= o.fMin && p.freq <= o.fMax && p.prominence >= MIN_PROMINENCE);
+  const all = findPeaks(full, fMin, upper);
+  const inRange = all.filter((p) => p.freq >= fMin && p.freq <= fMax && p.prominence >= MIN_PROMINENCE);
   if (!inRange.length) return { freq: null, confidence: 0, reason: "aucun pic dans la plage", peaks: [] };
 
-  const floor = medianDb(full, o.fMin, upper);
+  const floor = medianDb(full, fMin, upper);
   const top = Math.max(...inRange.map((p) => p.db));
   const significant = inRange.filter((p) => p.db >= top - MAX_BELOW_TOP && p.db >= floor + MIN_ABOVE_FLOOR);
   if (!significant.length) return { freq: null, confidence: 0, reason: "signal trop faible", peaks: inRange };
@@ -79,8 +93,8 @@ export function analyzeDecay(x: Float32Array, o: DetectOptions): Detection {
   }
 
   // Center : persistance mesurée sur la seconde moitié de l'extrait (les modes aigus y ont presque disparu).
-  const late = spectrumDb(x.subarray(x.length >> 1), o.sampleRate, fftSize);
-  const lateFloor = medianDb(late, o.fMin, upper);
+  const late = sp.late();
+  const lateFloor = medianDb(late, fMin, upper);
   let lateTop = -Infinity;
   for (const p of significant) lateTop = Math.max(lateTop, bandMax(late, p.freq, 0.015));
   const persists = (p: Peak) => {
@@ -115,4 +129,27 @@ export function analyzeDecay(x: Float32Array, o: DetectOptions): Detection {
     reason: isPersistent ? undefined : "aucun pic ne tient dans le decay",
     peaks: significant,
   };
+}
+
+/**
+ * Détection dans plusieurs plages d'une même frappe (harmoniques combinées) : la FFT de l'extrait est calculée
+ * une seule fois, puis chaque plage fait sa propre sélection de pic. Un résultat par plage, dans l'ordre.
+ */
+export function analyzeBands(x: Float32Array, o: SharedOptions, bands: BandRange[]): Detection[] {
+  const fftSize = o.fftSize ?? 65536;
+  const full = spectrumDb(x, o.sampleRate, fftSize);
+  let lateSpec: Spectrum | null = null;
+  const sp: Spectra = {
+    full,
+    late: () => {
+      if (!lateSpec) lateSpec = spectrumDb(x.subarray(x.length >> 1), o.sampleRate, fftSize);
+      return lateSpec;
+    },
+  };
+  return bands.map((b) => selectInBand(sp, o, b.fMin, b.fMax));
+}
+
+/** Détection dans une seule plage. */
+export function analyzeDecay(x: Float32Array, o: DetectOptions): Detection {
+  return analyzeBands(x, o, [{ fMin: o.fMin, fMax: o.fMax }])[0];
 }

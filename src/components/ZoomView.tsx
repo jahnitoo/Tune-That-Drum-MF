@@ -5,6 +5,7 @@ import type { CycleView } from "../dsp/cycle";
 import type { Mode } from "../dsp/detect";
 import { formatCents } from "../dsp/cents";
 import type { Harmonic } from "../lib/presets";
+import { BeatLed } from "./BeatLed";
 import type { Verdict } from "./CentsMeter";
 import { HarmonicBar } from "./HarmonicBar";
 import { Spectrogram, type SpectroLayout } from "./Spectrogram";
@@ -14,12 +15,13 @@ export type ZoomLayout = "split" | "combined";
 interface Props {
   analyser: AnalyserNode | null;
   sampleRate: number;
-  target: number;
-  detected: number | null;
+  targets: number[];
+  detected: number[];
   band: { hpf: number; lpf: number } | null;
   refHz: number;
-  harmonic: Harmonic;
-  onHarmonic: (h: Harmonic) => void;
+  harmonics: Harmonic[];
+  onHarmonics: (hs: Harmonic[]) => void;
+  beat: { intervalMs: number; epoch: number };
   layout: ZoomLayout;
   onLayout: (l: ZoomLayout) => void;
   mode: Mode;
@@ -47,7 +49,10 @@ export function ZoomView(p: Props) {
           </svg>
           <span>Retour</span>
         </button>
-        <span className="zoom-title">Spectre</span>
+        <span className="zoom-title">
+          <BeatLed active={p.running && !frozen} intervalMs={p.beat.intervalMs} epoch={p.beat.epoch} />
+          Spectre
+        </span>
         <button type="button" className={"zoom-mic" + (p.running ? " on" : "")} onClick={p.onToggleMic} disabled={p.starting} aria-label={p.running ? "Arrêter le micro" : "Démarrer le micro"}>
           <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
             {p.running ? (
@@ -59,7 +64,7 @@ export function ZoomView(p: Props) {
         </button>
       </div>
 
-      <HarmonicBar refHz={p.refHz} value={p.harmonic} onChange={p.onHarmonic} />
+      <HarmonicBar refHz={p.refHz} value={p.harmonics} onChange={p.onHarmonics} />
 
       <div className="zoom-read well" data-testid="zoom-read">
         <span className={"zoom-freq" + (p.view.result !== null ? "" : " empty")} data-testid="zoom-freq">
@@ -83,7 +88,7 @@ export function ZoomView(p: Props) {
       </div>
 
       <section className="well zoom-graph" aria-label="Graphiques">
-        <Spectrogram analyser={p.analyser} sampleRate={p.sampleRate} target={p.target} detected={p.detected} band={p.band} layout={spectro} height="fill" />
+        <Spectrogram analyser={p.analyser} sampleRate={p.sampleRate} targets={p.targets} detected={p.detected} band={p.band} layout={spectro} height="fill" />
       </section>
     </div>
   );

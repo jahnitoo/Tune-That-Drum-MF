@@ -7,17 +7,22 @@
 //   n'arrive qu'après la fin des 3 s mais dont le coup a été donné pendant (on compare l'instant du coup).
 // - À la fin : valeur effacée et données d'acquisition purgées. Seules les préférences de l'utilisateur
 //   (fût, mode, harmonique, réglages) sont conservées, elles ne sont pas gérées ici.
-// - Les frappes trop anciennes (> windowMs) sont oubliées : après une pause pour tourner une clé,
+// - Fenêtre GLISSANTE : on ne garde que les `required + SLIDE_EXTRA` dernières frappes ; chaque nouvelle
+//   frappe fait sortir la plus ancienne. 3 frappes cohérentes parmi les 5 dernières suffisent : une frappe ratée
+//   ne force pas à recommencer, et les vieilles frappes d'avant un réglage ne pèsent plus longtemps.
+// - Les frappes trop anciennes (> windowMs) sont oubliées en plus : après une pause pour tourner une clé,
 //   les mesures d'avant ne se mélangent pas à celles d'après.
 //
 // Pur : le temps est toujours passé en paramètre (testable sans horloge).
-import { analyzeHits, type Analysis, type StabHit } from "./stabilizer";
+import { analyzeHits, type Analysis, type HitPart, type StabHit } from "./stabilizer";
 
 export const FREEZE_MS = 3000;
 export const ACQ_WINDOW_MS = 20000;
+/** Frappes conservées en plus du seuil : la fenêtre glissante contient `required + SLIDE_EXTRA` frappes. */
+export const SLIDE_EXTRA = 2;
 
 export interface CycleConfig {
-  /** Nombre de frappes cohérentes nécessaires (seuil expérimental : 5). */
+  /** Nombre de frappes cohérentes nécessaires (défaut : 3, en fenêtre glissante). */
   required: number;
   /** Tolérance relative entre frappes (seuil expérimental : 0,02 = ±2 %). */
   tol: number;
@@ -25,7 +30,7 @@ export interface CycleConfig {
   windowMs: number;
 }
 
-export const DEFAULT_CYCLE: CycleConfig = { required: 5, tol: 0.02, freezeMs: FREEZE_MS, windowMs: ACQ_WINDOW_MS };
+export const DEFAULT_CYCLE: CycleConfig = { required: 3, tol: 0.02, freezeMs: FREEZE_MS, windowMs: ACQ_WINDOW_MS };
 
 export type CyclePhase = "acquiring" | "frozen";
 export type HitOutcome = "added" | "stabilized" | "ignored-frozen" | "rejected";
@@ -37,6 +42,8 @@ export interface CycleView {
   outliers: StabHit[];
   /** Fréquence figée (médiane), null hors période figée. */
   result: number | null;
+  /** Fréquences réellement mesurées par harmonique (harmoniques combinées), figées avec le résultat. */
+  parts: HitPart[];
   /** Temps restant avant l'effacement (ms), 0 hors période figée. */
   frozenLeftMs: number;
 }
@@ -75,14 +82,14 @@ export class MeasureCycle {
    * Une frappe analysée. `strikeAt` : instant où le coup a été donné ; `now` : instant d'arrivée du résultat.
    * `accepted` faux (confiance trop faible, aucun pic) : la frappe ne compte pas.
    */
-  onHit(hit: { freq: number; confidence: number; accepted: boolean }, strikeAt: number, now: number): HitOutcome {
+  onHit(hit: { freq: number; confidence: number; accepted: boolean; parts?: HitPart[] }, strikeAt: number, now: number): HitOutcome {
     this.tick(now);
     if (this._phase === "frozen" || strikeAt < this.frozenUntil) return "ignored-frozen";
     if (!hit.accepted || !(hit.freq > 0)) return "rejected";
 
-    this.hits.push({ freq: hit.freq, confidence: hit.confidence, at: now });
-    // Garde-fou mémoire : les plus récentes seulement.
-    const cap = this.cfg.required * 4;
+    this.hits.push({ freq: hit.freq, confidence: hit.confidence, at: now, parts: hit.parts });
+    // Fenêtre glissante : les plus récentes seulement.
+    const cap = this.cfg.required + SLIDE_EXTRA;
     if (this.hits.length > cap) this.hits = this.hits.slice(-cap);
 
     const a = analyzeHits(this.hits, this.cfg.tol);
@@ -119,10 +126,11 @@ export class MeasureCycle {
         coherent: this.frozen.coherent,
         outliers: this.frozen.outliers,
         result: this.frozen.median,
+        parts: this.frozen.parts,
         frozenLeftMs: Math.max(0, this.frozenUntil - now),
       };
     }
     const a = analyzeHits(this.hits, this.cfg.tol);
-    return { phase: "acquiring", required: this.cfg.required, coherent: a.coherent, outliers: a.outliers, result: null, frozenLeftMs: 0 };
+    return { phase: "acquiring", required: this.cfg.required, coherent: a.coherent, outliers: a.outliers, result: null, parts: [], frozenLeftMs: 0 };
   }
 }

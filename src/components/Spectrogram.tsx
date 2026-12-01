@@ -18,8 +18,10 @@ const DB_MAX = -25;
 interface Props {
   analyser: AnalyserNode | null;
   sampleRate: number;
-  target: number | null;
-  detected: number | null;
+  /** Fréquences visées (ambre) : référence × chaque harmonique sélectionnée. */
+  targets: number[];
+  /** Fréquences réellement mesurées (cyan). */
+  detected: number[];
   /** Bande passante du filtre actif (Hz) : les zones coupées sont assombries. null = pas de filtrage. */
   band: { hpf: number; lpf: number } | null;
   layout: SpectroLayout;
@@ -89,11 +91,11 @@ const LUT = infernoLut();
 
 export const xOfFreq = (f: number, w: number) => (Math.log(f / F_MIN) / Math.log(F_MAX / F_MIN)) * w;
 
-export function Spectrogram({ analyser, sampleRate, target, detected, band, layout: layoutProp, height }: Props) {
+export function Spectrogram({ analyser, sampleRate, targets, detected, band, layout: layoutProp, height }: Props) {
   const ref = useRef<HTMLCanvasElement>(null);
   // Les repères changent souvent : lus dans la boucle via une ref, sans relancer l'effet.
-  const marks = useRef({ target, detected, band });
-  marks.current = { target, detected, band };
+  const marks = useRef({ targets, detected, band });
+  marks.current = { targets, detected, band };
 
   useEffect(() => {
     const canvas = ref.current!;
@@ -231,8 +233,8 @@ export function Spectrogram({ analyser, sampleRate, target, detected, band, layo
         ctx.fillStyle = color;
         ctx.fillRect(x - dpr, 0, 2 * dpr, H);
       };
-      mark(marks.current.target, "rgba(255, 176, 59, 0.9)");
-      mark(marks.current.detected, "rgba(70, 210, 255, 0.9)");
+      for (const f of marks.current.targets) mark(f, "rgba(255, 176, 59, 0.9)");
+      for (const f of marks.current.detected) mark(f, "rgba(70, 210, 255, 0.9)");
 
       raf = requestAnimationFrame(frame);
     };

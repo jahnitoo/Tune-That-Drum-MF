@@ -28,6 +28,14 @@ export interface Targets {
 export type Harmonic = 1 | 2 | 3;
 export const HARMONICS: Harmonic[] = [1, 2, 3];
 
+/** Les six sélections proposées : une harmonique, ou une combinaison pour fiabiliser la mesure. */
+export const HARMONIC_SETS: Harmonic[][] = [[1], [2], [3], [1, 2], [2, 3], [1, 2, 3]];
+
+export const sameSet = (a: Harmonic[], b: Harmonic[]) => a.length === b.length && a.every((h, i) => h === b[i]);
+
+/** "H2", "H1 & H2", "H1 & H2 & H3". */
+export const harmonicsLabel = (hs: Harmonic[]) => hs.map((h) => `H${h}`).join(" & ");
+
 export interface Drum {
   type: DrumType;
   diameter: number;
@@ -35,10 +43,11 @@ export interface Drum {
   /** Peau en cours d'accordage. */
   head: Head;
   /**
-   * Harmonique mesurée (H1 = la cible, H2 = ×2, H3 = ×3). À monter quand le micro n'entend pas les
-   * graves (grosse caisse, tom basse). Mémorisée avec chaque fût.
+   * Harmonique(s) mesurée(s) : H1 = la cible, H2 = ×2, H3 = ×3, seules ou combinées (H1 & H2, H2 & H3,
+   * H1 & H2 & H3) pour fiabiliser la mesure. À monter quand le micro n'entend pas les graves (grosse
+   * caisse, tom basse). Triées, jamais vides. Mémorisées avec chaque fût.
    */
-  harmonic: Harmonic;
+  harmonics: Harmonic[];
   /** Cibles propres à chaque peau : basculer frappe / résonance ne perd rien. */
   targets: Record<Head, Targets>;
 }
@@ -85,7 +94,7 @@ export function defaultAllTargets(type: DrumType, diameter: number): Record<Head
 
 export function defaultDrum(type: DrumType = "snare"): Drum {
   const diameter = DEFAULT_DIAMETER[type];
-  return { type, diameter, lugs: defaultLugs(type, diameter), head: "batter", harmonic: 1, targets: defaultAllTargets(type, diameter) };
+  return { type, diameter, lugs: defaultLugs(type, diameter), head: "batter", harmonics: [1], targets: defaultAllTargets(type, diameter) };
 }
 
 // ---------- Table des fréquences de référence : H1, H2, H3 ----------
@@ -116,9 +125,10 @@ export function refFor(drum: Drum, mode: Mode, head: Head = drum.head): number {
   return mode === "center" ? drum.targets[head].center : drum.targets[head].lug;
 }
 
-/** Fréquence visée : référence × harmonique choisie. */
-export function targetFor(drum: Drum, mode: Mode): number {
-  return harmonicHz(refFor(drum, mode), drum.harmonic);
+/** Fréquences visées : référence × chaque harmonique choisie (une par harmonique sélectionnée). */
+export function targetsFor(drum: Drum, mode: Mode): number[] {
+  const ref = refFor(drum, mode);
+  return drum.harmonics.map((h) => harmonicHz(ref, h));
 }
 
 export type TableKey = "centerBatter" | "centerReso" | "lugBatter" | "lugReso";

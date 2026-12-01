@@ -178,7 +178,13 @@ button:disabled {
   color: var(--accent-ink);
 }
 
-/* ---------- Harmonique : H1 | H2 | H3 ---------- */
+/* ---------- Harmoniques : H1 | H2 | H3 puis les combinaisons ---------- */
+.harm-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 0 0 auto;
+}
 .harm {
   display: flex;
   gap: 3px;
@@ -187,6 +193,10 @@ button:disabled {
   border: 1px solid var(--line);
   border-radius: 23px;
   background: var(--surface);
+}
+.harm.harm-mix {
+  height: 40px;
+  border-radius: 20px;
 }
 .harm-btn {
   flex: 1 1 0;
@@ -200,8 +210,15 @@ button:disabled {
   background: transparent;
   color: var(--muted);
 }
+.harm-mix .harm-btn {
+  border-radius: 17px;
+}
 .harm-name {
   font: 700 15px/1.1 var(--font-display);
+  white-space: nowrap;
+}
+.harm-mix .harm-name {
+  font-size: 13px;
 }
 .harm-hz {
   font: 500 11px/1.2 var(--font-mono);
@@ -209,6 +226,33 @@ button:disabled {
 .harm-btn.on {
   background: var(--accent);
   color: var(--accent-ink);
+}
+
+/* ---------- Diode de rythme (métronome) ---------- */
+.beat {
+  flex: 0 0 auto;
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  margin-right: 8px;
+  border-radius: 50%;
+  vertical-align: -1px;
+  background: #3a4656;
+}
+.beat.run {
+  animation: beat var(--beat, 1000ms) linear infinite;
+}
+@keyframes beat {
+  0%,
+  16% {
+    background: var(--accent);
+    box-shadow: 0 0 12px 2px var(--accent);
+  }
+  30%,
+  100% {
+    background: #3a4656;
+    box-shadow: none;
+  }
 }
 
 /* ---------- Mesure ---------- */
@@ -397,13 +441,23 @@ button:disabled {
 }
 .acq-head {
   display: flex;
-  justify-content: space-between;
-  align-items: baseline;
+  justify-content: flex-start;
+  align-items: center;
   height: 20px;
+}
+.acq-head .beat {
+  margin-right: 8px;
+  align-self: center;
 }
 .acq-title {
   font: 600 14px var(--font-display);
   color: var(--muted);
+}
+.acq-rhythm {
+  margin-left: 8px;
+  margin-right: auto;
+  font: 500 12px var(--font-mono);
+  color: #6b7b90;
 }
 .acq-frozen .acq-title {
   color: var(--good);
@@ -859,6 +913,8 @@ button:disabled {
   font-size: 15px;
 }
 .zoom-title {
+  display: flex;
+  align-items: center;
   font: 700 18px var(--font-display);
 }
 .zoom-mic {

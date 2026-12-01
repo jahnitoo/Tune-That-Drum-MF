@@ -30,7 +30,7 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
       if (!localStorage.getItem("drumtuner.prefs.v1"))
         localStorage.setItem(
           "drumtuner.prefs.v1",
-          JSON.stringify({ drum: { type: "snare", diameter: 14, lugs: 8, head: "batter", targetCenter: 200, targetLug: 300 }, mode: "center", debug: true, hitsRequired: 3 }),
+          JSON.stringify({ drum: { type: "snare", diameter: 14, lugs: 8, head: "batter", targetCenter: 200, targetLug: 300 }, mode: "center", debug: true }),
         );
     });
     const page = await ctx.newPage();
@@ -41,6 +41,17 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
 
     const txt = (sel) => page.textContent(sel);
     const freq = async () => (await txt("[data-testid=freq]")).trim();
+    // Sélection d'harmoniques active ("1", "2", "3", "12", "23" ou "123"), sur l'accordeur ou dans un conteneur donné.
+    const onH = (scope = "") => page.getAttribute(`${scope} .harm .on`.trim(), "data-h");
+    const selectH = async (code) => {
+      await page.tap(`.harm [data-h='${code}']`);
+      return page
+        .waitForFunction(() => document.querySelector("[data-testid=freq]").textContent.trim() === "---.-", null, { timeout: 3000 })
+        .then(() => true, () => false);
+    };
+    const beatActive = () => page.getAttribute("[data-testid=beat]", "data-active");
+    // Mesures de la dernière valeur figée : "H1 200.1 H2 400.2 ..." -> [[1, 200.1], [2, 400.2]]
+    const partsOf = async () => [...(await txt("[data-testid=acq]")).matchAll(/H(\d) (\d+\.\d)/g)].map((m) => [+m[1], +m[2]]);
     const waitShown = (ms = 20000) => page.waitForFunction(() => document.querySelector("[data-testid=freq]").textContent.trim() !== "---.-", null, { timeout: ms });
     const waitCleared = (ms = 8000) => page.waitForFunction(() => document.querySelector("[data-testid=freq]").textContent.trim() === "---.-", null, { timeout: ms });
     const bottomOf = (sel) => page.evaluate((s) => document.querySelector(s).getBoundingClientRect().bottom, sel);
@@ -62,7 +73,7 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
     await layout("accueil");
     await page.screenshot({ path: path.join(OUT, "1-accueil.png") });
 
-    const blocks = [".drumsel", ".toggles", ".harm", ".ro", ".meter-well", ".zone", ".mic"]; // le bloc des graphiques est vérifié à part
+    const blocks = [".drumsel", ".toggles", ".harm-wrap", ".ro", ".meter-well", ".zone", ".mic"]; // le bloc des graphiques est vérifié à part
     const rects = () => page.evaluate((b) => b.map((s) => JSON.stringify(document.querySelector(s).getBoundingClientRect())), blocks);
     const before = await rects();
     await page.tap(".mic-btn");
@@ -113,7 +124,7 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
     f = parseFloat(await freq());
     check(Math.abs(centsOf(f, 212)) < 1, `2e cycle : ${f} Hz affiché pour 212 Hz joué`);
     check((await txt(".meter-verdict")).includes("DESCENDRE"), "verdict DESCENDRE la tension (+101 c)");
-    check((await txt(".harm-btn.on")).includes("H1") && (await txt(".seg-btn.on")).includes("Lug") === false, "paramètres conservés après le cycle (H1, center)");
+    check((await onH()) === "1" && (await txt(".seg-btn.on")).includes("Lug") === false, "paramètres conservés après le cycle (H1, center)");
 
     // --- Valeur aberrante rejetée : 200, 200, 262 (aberrante), 200 ---
     await waitCleared();
@@ -121,18 +132,51 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
       window.__fakeF0 = 200;
       window.__fakeSeq = [200, 200, 262, 200];
     });
+
+    // --- Diode de rythme : un flash à chaque temps, au tempo conseillé pour ce fût ---
+    check((await page.getAttribute("[data-testid=beat]", "data-interval")) === "850" && (await txt("[data-testid=acq-rhythm]")).trim() === "0,85 s", `rythme conseillé pour la caisse claire (cible 200 Hz) : ${(await txt("[data-testid=acq-rhythm]")).trim()}`);
+    check((await beatActive()) === "1", "la diode clignote pendant l'attente de frappes");
+    const flashes = await page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          const el = document.querySelector("[data-testid=beat]");
+          const lit = (c) => /^rgb\(255, 1[67]\d, /.test(c); // ambre
+          const t0 = performance.now();
+          let prev = false;
+          let rises = 0;
+          const times = [];
+          const tick = () => {
+            const on = lit(getComputedStyle(el).backgroundColor);
+            if (on && !prev) {
+              rises++;
+              times.push(Math.round(performance.now() - t0));
+            }
+            prev = on;
+            if (performance.now() - t0 < 3000) requestAnimationFrame(tick);
+            else resolve({ rises, times });
+          };
+          tick();
+        }),
+    );
+    check(flashes.rises >= 3 && flashes.rises <= 4, `la diode flashe ${flashes.rises} fois en 3 s (rythme 0,85 s)`);
+    const gaps = flashes.times.slice(1).map((t, i) => t - flashes.times[i]);
+    check(gaps.length > 0 && gaps.every((g) => Math.abs(g - 850) < 120), `intervalle entre flashs ≈ 850 ms (${gaps.join(", ")} ms)`);
     await page.waitForFunction(() => document.querySelector(".acq-note.out"), null, { timeout: 15000 });
     check((await txt(".acq-note")).includes("1 valeur aberrante"), "la frappe à 262 Hz est signalée aberrante");
     check((await freq()) === "---.-", "rien n'est affiché tant que 3 frappes cohérentes manquent");
     await waitShown();
     f = parseFloat(await freq());
     check(Math.abs(centsOf(f, 200)) < 1, `valeur aberrante rejetée : médiane des cohérentes = ${f} Hz`);
+    check((await beatActive()) === "0", "diode éteinte pendant la période où la valeur est figée");
+    await waitCleared();
+    check((await beatActive()) === "1", "diode repartie quand la valeur s'efface : signal pour recommencer");
     await page.screenshot({ path: path.join(OUT, "4-aberrante.png") });
 
     // --- H2 : mesure dans la zone ×2, écart calculé à la référence ×2 ---
     await waitCleared();
     await page.evaluate(() => (window.__fakeF0 = 400));
-    await page.tap(".harm-btn:has-text('H2')");
+    await page.tap(".harm [data-h='2']");
+    check((await txt("[data-testid=acq-rhythm]")).trim() === "0,7 s", `H2 : rythme conseillé ajusté au fût (${(await txt("[data-testid=acq-rhythm]")).trim()})`);
     check((await txt(".ro-target")).includes("H2") && (await txt(".ro-target")).includes("400.0"), `H2 : référence affichée (${(await txt(".ro-target")).trim()})`);
     check((await freq()) === "---.-", "changement d'harmonique : acquisition purgée");
     await waitShown(25000);
@@ -155,7 +199,7 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
     check(zr.graph.height > 480, `graphiques en grand : ${Math.round(zr.graph.height)} px de haut`);
     check((await page.$$(".spectro canvas")).length === 0, "une seule boucle de dessin : le graphique de l'accordeur est retiré pendant le zoom");
     check((await txt(".zoom .harm")).includes("H1") && (await txt(".zoom .harm")).includes("H3"), "H1 | H2 | H3 présents sur l'écran zoom");
-    check((await txt(".zoom .harm-btn.on")).includes("H2"), "le réglage H2 de l'accordeur est retrouvé sur l'écran zoom");
+    check((await onH(".zoom")) === "2", "le réglage H2 de l'accordeur est retrouvé sur l'écran zoom");
     await page.screenshot({ path: path.join(OUT, "5b-zoom-50-50.png") });
 
     // La mesure s'affiche aussi sur l'écran zoom.
@@ -164,8 +208,8 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
     check(Math.abs(centsOf(zf, 400)) < 1 && (await txt("[data-testid=zoom-verdict]")).includes("ACCORDÉ"), `écran zoom : ${zf} Hz affiché, ACCORDÉ (référence H2 400 Hz)`);
 
     // H1 | H2 | H3 depuis l'écran zoom : c'est le même réglage que sur l'accordeur.
-    await page.tap(".zoom .harm-btn:has-text('H3')");
-    check((await txt(".zoom .harm-btn.on")).includes("H3"), "H3 choisi depuis l'écran zoom");
+    await page.tap(".zoom .harm [data-h='3']");
+    check((await onH(".zoom")) === "3", "H3 choisi depuis l'écran zoom");
     // La purge passe par un effet React : on attend l'affichage effacé (au plus 1 s) au lieu de lire dans la même milliseconde.
     const purged = await page
       .waitForFunction(() => document.querySelector("[data-testid=zoom-freq]").textContent.trim() === "---.-", null, { timeout: 1000 })
@@ -199,7 +243,7 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
     // Retour à l'accordeur : tout est retrouvé.
     await page.tap(".zoom-back");
     check((await page.$$(".zoom")).length === 0, "bouton Retour : écran zoom fermé");
-    check((await txt(".harm-btn.on")).includes("H3") && (await txt(".ro-target")).includes("H3"), "retour à l'accordeur : H3 choisi dans le zoom retrouvé");
+    check((await onH()) === "3" && (await txt(".ro-target")).includes("H3"), "retour à l'accordeur : H3 choisi dans le zoom retrouvé");
     check((await page.$$(".spectro canvas")).length === 1, "graphique de l'accordeur de retour");
     check((await txt(".mic-label")).includes("Arrêter"), "le micro tourne toujours après le zoom");
     // Le geste « retour » d'Android ferme aussi l'écran zoom au lieu de quitter la page.
@@ -208,14 +252,81 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
     await page.goBack();
     await page.waitForFunction(() => !document.querySelector(".zoom"));
     check((await txt("[data-testid=drum]")).includes("Caisse claire"), "retour système : ferme le zoom et reste sur l'accordeur");
-    await page.tap(".harm-btn:has-text('H2')"); // on remet H2 pour la suite
+    await page.tap(".harm [data-h='2']"); // on remet H2 pour la suite
     await page.evaluate(() => (window.__fakeF0 = 400));
+
+
+    // --- Harmoniques combinées : H1 & H2, H2 & H3, H1 & H2 & H3 ---
+    // Fût aux modes exactement harmoniques (1, 2, 3) pour valider la combinaison sans l'écart propre aux vraies peaux.
+    await page.evaluate(() => {
+      window.__fakeModes = [[1, 1, 0.35], [2, 0.8, 0.3], [3, 0.6, 0.25]];
+      window.__fakeF0 = 200;
+    });
+    check((await page.$$(".harm [data-h]")).length === 6, "six choix : H1, H2, H3, H1 & H2, H2 & H3, H1 & H2 & H3");
+    const labels = await page.$$eval(".harm-mix .harm-btn", (els) => els.map((e) => e.textContent.trim()));
+    check(labels.join("|") === "H1 & H2|H2 & H3|H1 & H2 & H3", `trois boutons supplémentaires : ${labels.join(" | ")}`);
+    check(await selectH("123"), "H1 & H2 & H3 : acquisition purgée au changement");
+    check((await onH()) === "123", "H1 & H2 & H3 sélectionné");
+    check((await txt(".ro-target")).includes("éq. H1") && (await txt(".ro-target")).includes("200.0"), `affichage à l'échelle de H1 (${(await txt(".ro-target")).trim()})`);
+    await waitShown(25000);
+    f = parseFloat(await freq());
+    check(Math.abs(centsOf(f, 200)) < 1, `H1 & H2 & H3 : ${f} Hz (équivalent H1) pour un fût à 200 Hz`);
+    check((await page.getAttribute("[data-testid=verdict]", "data-verdict")) === "good", "H1 & H2 & H3 : verdict ACCORDÉ");
+    const p3 = await partsOf();
+    check(p3.length === 3 && p3.every(([h, hz]) => Math.abs(centsOf(hz, 200 * h)) < 1.5), `fréquence réellement mesurée dans chaque harmonique : ${p3.map(([h, hz]) => `H${h} ${hz}`).join(", ")}`);
+    check(/H1 [−+]?\d+c · H2 [−+]?\d+c · H3 [−+]?\d+c/.test(await txt("[data-testid=acq-note]")), `écart de chaque harmonique affiché : ${(await txt("[data-testid=acq-note]")).trim()}`);
+    await page.screenshot({ path: path.join(OUT, "5d-combine-123.png") });
+
+    // Fût désaccordé de +101 cents : toutes les harmoniques suivent, le combiné aussi.
+    await page.evaluate(() => (window.__fakeF0 = 212));
+    await waitCleared();
+    await waitShown(25000);
+    f = parseFloat(await freq());
+    check(Math.abs(centsOf(f, 212)) < 1 && (await txt(".meter-verdict")).includes("DESCENDRE"), `H1 & H2 & H3 : fût à 212 Hz mesuré ${f} Hz, DESCENDRE`);
+
+    // H1 & H2
+    await page.evaluate(() => (window.__fakeF0 = 200));
+    check((await selectH("12")) && (await onH()) === "12", "H1 & H2 : sélectionné, acquisition purgée au changement");
+    await waitShown(25000);
+    f = parseFloat(await freq());
+    const p12 = await partsOf();
+    check(Math.abs(centsOf(f, 200)) < 1 && p12.map(([h]) => h).join("") === "12", `H1 & H2 : ${f} Hz, harmoniques mesurées ${p12.map(([h, hz]) => `H${h} ${hz}`).join(", ")}`);
+
+    // H2 & H3
+    check((await selectH("23")) && (await onH()) === "23", "H2 & H3 : sélectionné, acquisition purgée au changement");
+    await waitShown(25000);
+    f = parseFloat(await freq());
+    const p23 = await partsOf();
+    check(Math.abs(centsOf(f, 200)) < 1 && p23.map(([h]) => h).join("") === "23", `H2 & H3 : ${f} Hz, harmoniques mesurées ${p23.map(([h, hz]) => `H${h} ${hz}`).join(", ")}`);
+
+    // Grosse caisse dont le micro n'entend pas le grave : pas de fondamental, H2 et H3 tiennent la mesure.
+    await page.evaluate(() => (window.__fakeModes = [[2, 1, 0.35], [3, 0.7, 0.3]]));
+    await selectH("123");
+    await waitShown(25000);
+    f = parseFloat(await freq());
+    const pk = await partsOf();
+    check(Math.abs(centsOf(f, 200)) < 1 && pk.map(([h]) => h).join("") === "23", `fondamental inaudible : H2 et H3 donnent ${f} Hz, sans H1`);
+
+    // Une seule harmonique détectée sur trois : trop peu fiable, aucune valeur.
+    await page.evaluate(() => (window.__fakeModes = [[2, 1, 0.35]]));
+    await selectH("12"); // purge, puis 123 à nouveau
+    await selectH("123");
+    await page.waitForFunction(() => document.querySelector(".ro-status-txt").textContent.includes("1 harmonique sur 3"), null, { timeout: 15000 });
+    check((await freq()) === "---.-", "une seule harmonique détectée sur trois : coup ignoré, aucune valeur affichée");
+
+    // Retour à l'état attendu par la suite : H2 seul, fût à 400 Hz.
+    await page.evaluate(() => {
+      window.__fakeModes = null;
+      window.__fakeSeq = [];
+      window.__fakeF0 = 400;
+    });
+    await page.tap(".harm [data-h='2']");
 
     // --- Filtrage : adaptatif par défaut, désactivable pour le diagnostic ---
     const filterVal = await txt("[data-testid=filter-value]");
     check(/^\d+ – \d+ Hz$/.test(filterVal.trim()), `filtre adaptatif actif : ${filterVal.trim()}`);
     const [hpfH2, lpfH2] = filterVal.match(/\d+/g).map(Number);
-    await page.tap(".harm-btn:has-text('H1')");
+    await page.tap(".harm [data-h='1']");
     const [hpfH1, lpfH1] = (await txt("[data-testid=filter-value]")).match(/\d+/g).map(Number);
     check(hpfH2 > hpfH1 && lpfH2 > lpfH1, `coupures adaptées à l'harmonique : H1 ${hpfH1}–${lpfH1} Hz, H2 ${hpfH2}–${lpfH2} Hz`);
     await page.tap(".pill:has-text('Aucun (diagnostic)')");
@@ -254,11 +365,11 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
     check((await txt(".harm")).includes("61 Hz") && (await txt(".harm")).includes("122 Hz") && (await txt(".harm")).includes("183 Hz"), "grosse caisse lug frappe : H1 61 / H2 122 / H3 183 Hz");
     await page.tap(".seg-btn:has-text('Center pitch')");
     check((await txt(".harm")).includes("41.2 Hz") && (await txt(".harm")).includes("82.4 Hz") && (await txt(".harm")).includes("123.6 Hz"), "grosse caisse center : H1 41,2 / H2 82,4 / H3 123,6 Hz");
-    await page.tap(".harm-btn:has-text('H2')");
+    await page.tap(".harm [data-h='2']");
     await page.tap("[aria-label='Type de fût suivant']");
-    check((await drumName()) === 'Caisse claire 14"' && (await txt(".harm-btn.on")).includes("H1"), "retour caisse claire : harmonique H1 (propre à ce fût)");
+    check((await drumName()) === 'Caisse claire 14"' && (await onH()) === "1", "retour caisse claire : harmonique H1 (propre à ce fût)");
     await page.tap("[aria-label='Type de fût précédent']");
-    check((await txt(".harm-btn.on")).includes("H2"), "retour grosse caisse : H2 retrouvée (mémoire par fût)");
+    check((await onH()) === "2", "retour grosse caisse : H2 retrouvée (mémoire par fût)");
     await layout("grosse caisse H2");
 
     // --- Table H1 / H2 / H3 dans le panneau du fût + presets ---
@@ -275,11 +386,11 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
     await page.tap(".dp-ok");
 
     // --- Persistance : fût, harmonique, filtre, mode ---
-    await page.tap(".harm-btn:has-text('H3')");
+    await page.tap(".harm [data-h='3']");
     await page.tap(".pill:has-text('Aucun (diagnostic)')");
     await page.reload();
     await page.waitForSelector(".mic-btn");
-    check((await drumName()).includes("Tom basse 16") && (await txt(".harm-btn.on")).includes("H3"), "fût et harmonique conservés après rechargement");
+    check((await drumName()).includes("Tom basse 16") && (await onH()) === "3", "fût et harmonique conservés après rechargement");
     check((await txt("[data-testid=filter-value]")).trim() === "aucun", "réglage de filtrage conservé");
     const stored = await page.evaluate(() => JSON.parse(localStorage.getItem("drumtuner.presets.v1")));
     check(stored.length === 1 && stored[0].name === "Floor 16 test", "preset conservé après rechargement");
@@ -289,13 +400,26 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
     await page.reload();
     await page.waitForSelector(".mic-btn");
     check((await txt(".ro-target")).includes("164.8"), "anciennes cibles par défaut migrées : caisse claire center 164,8 Hz");
-    check((await txt("[data-testid=acq-count]")).trim() === "0 / 5", "valeurs par défaut : 5 frappes cohérentes requises");
+    check((await txt("[data-testid=acq-count]")).trim() === "0 / 3", "valeurs par défaut : 3 frappes cohérentes requises");
+    const count = async (prefs) => {
+      await page.evaluate((v) => localStorage.setItem("drumtuner.prefs.v1", JSON.stringify(v)), prefs);
+      await page.reload();
+      await page.waitForSelector(".mic-btn");
+      return (await txt("[data-testid=acq-count]")).trim();
+    };
+    check((await count({ defaultsVersion: 2, hitsRequired: 5 })) === "0 / 3", "ancien réglage par défaut (5 frappes) migré vers 3");
+    check((await count({ defaultsVersion: 2, hitsRequired: 4 })) === "0 / 4", "réglage choisi à la main (4 frappes) conservé");
+    check((await count({ defaultsVersion: 3, hitsRequired: 5 })) === "0 / 5", "5 frappes choisies après la migration : conservées");
+    await count({ drum: { type: "snare", diameter: 14, harmonic: 2 } });
+    check((await onH()) === "2", "ancien réglage à une seule harmonique repris");
+    await count({ drum: { type: "snare", diameter: 14, harmonics: [3, 1, 3] } });
+    check((await page.$(".harm .on")) === null && (await page.$$(".harm [data-h]")).length === 6, "sélection non proposée (H1 & H3) : aucun bouton actif, l'écran ne casse pas");
     await page.evaluate(() =>
       localStorage.setItem("drumtuner.prefs.v1", JSON.stringify({ drum: { type: "zzz", diameter: 99, lugs: 2, targetCenter: -5, harmonic: 9 }, windowMs: 5000, tolerance: "nope", hitsRequired: 99, coherencePct: 40 })),
     );
     await page.reload();
     await page.waitForSelector(".mic-btn");
-    check((await drumName()) === 'Caisse claire 26"' && (await txt(".harm-btn.on")).includes("H1"), "prefs corrompues : diamètre borné à 26\", harmonique ramenée à H1");
+    check((await drumName()) === 'Caisse claire 26"' && (await onH()) === "1", "prefs corrompues : diamètre borné à 26\", harmonique ramenée à H1");
     check((await txt("[data-testid=acq-count]")).trim() === "0 / 8", "prefs corrompues : frappes requises bornées à 8");
 
     check(errors.length === 0, `aucune erreur JS (${errors.join(" | ")})`);

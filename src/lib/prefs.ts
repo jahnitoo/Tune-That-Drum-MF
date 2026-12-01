@@ -24,8 +24,10 @@ export interface Prefs {
   windowMs: number;
   /** Filtres HPF / LPF adaptatifs ; faux = signal brut (mode diagnostic). */
   filter: boolean;
-  /** Frappes cohérentes nécessaires avant d'afficher une fréquence (seuil expérimental : 5). */
+  /** Frappes cohérentes nécessaires avant d'afficher une fréquence, en fenêtre glissante (défaut : 3). */
   hitsRequired: number;
+  /** Décalage du rythme de frappe conseillé par la diode (ms, + = plus lent). 0 = rythme calculé pour le fût. */
+  tempoOffsetMs: number;
   /** Tolérance entre frappes cohérentes, en % (seuil expérimental : ±2 %). */
   coherencePct: number;
   keepAwake: boolean;
@@ -38,7 +40,8 @@ export interface Prefs {
 }
 
 /** Version actuelle des cibles par défaut. */
-export const DEFAULTS_VERSION = 2;
+export const DEFAULTS_VERSION = 3;
+// Historique : 2 = cibles du guide Tune-Bot ; 3 = 3 frappes en fenêtre glissante (au lieu de 5).
 
 export const LIMITS = {
   diameter: [DIAMETER_MIN, DIAMETER_MAX],
@@ -46,7 +49,8 @@ export const LIMITS = {
   target: [30, 2000],
   skipMs: [10, 120],
   windowMs: [250, 400],
-  hitsRequired: [3, 8],
+  hitsRequired: [2, 8],
+  tempoOffsetMs: [-300, 700],
   coherencePct: [1, 5],
 } as const;
 
@@ -58,7 +62,8 @@ export const DEFAULT_PREFS: Prefs = {
   skipMs: 40,
   windowMs: 300,
   filter: true,
-  hitsRequired: 5,
+  hitsRequired: 3,
+  tempoOffsetMs: 0,
   coherencePct: 2,
   keepAwake: true,
   zoomLayout: "split",
@@ -85,6 +90,13 @@ const num = (v: unknown, [lo, hi]: readonly [number, number], def: number, int =
 const oneOf = <T extends string>(v: unknown, allowed: readonly T[], def: T): T => (allowed.includes(v as T) ? (v as T) : def);
 const bool = (v: unknown, def: boolean) => (typeof v === "boolean" ? v : def);
 
+/** Sélection d'harmoniques : triée, sans doublon, jamais vide. Reprend l'ancien réglage à une seule harmonique (`harmonic`). */
+export function sanitizeHarmonics(raw: unknown): Harmonic[] {
+  const list = Array.isArray(raw) ? raw : raw === undefined || raw === null ? [] : [raw];
+  const hs = [...new Set(list.filter((h): h is Harmonic => (HARMONICS as readonly unknown[]).includes(h)))].sort((a, b) => a - b);
+  return hs.length ? hs : [1];
+}
+
 /**
  * `migrate` : remplace les cibles restées aux anciennes valeurs par défaut par celles du guide Tune-Bot.
  * Les cibles que vous avez modifiées ne sont jamais touchées.
@@ -106,7 +118,7 @@ export function sanitizeDrum(raw: unknown, forceType?: DrumType, migrate = false
     diameter,
     lugs: num(d.lugs, LIMITS.lugs, def.lugs, true),
     head: oneOf<Head>(d.head, ["batter", "reso"], "batter"),
-    harmonic: (HARMONICS as readonly number[]).includes(d.harmonic as number) ? (d.harmonic as Harmonic) : 1,
+    harmonics: sanitizeHarmonics(d.harmonics ?? (d as { harmonic?: unknown }).harmonic),
     // v0.2.0 stockait une seule paire targetCenter / targetLug : reprise comme cibles de la peau de frappe.
     targets: { batter: targets("batter", { center: d.targetCenter, lug: d.targetLug }), reso: targets("reso") },
   };
@@ -115,7 +127,8 @@ export function sanitizeDrum(raw: unknown, forceType?: DrumType, migrate = false
 export function sanitizePrefs(raw: unknown): Prefs {
   const p = (raw && typeof raw === "object" ? raw : {}) as Partial<Prefs>;
   const d = DEFAULT_PREFS;
-  const migrate = !(typeof p.defaultsVersion === "number" && p.defaultsVersion >= DEFAULTS_VERSION);
+  const version = typeof p.defaultsVersion === "number" ? p.defaultsVersion : 0;
+  const migrate = version < 2; // anciennes cibles par défaut (estimations v0.1 à v0.3)
   const drum = sanitizeDrum(p.drum ?? d.drum, undefined, migrate);
   const rawDrums = (p.drums && typeof p.drums === "object" ? p.drums : {}) as Record<string, unknown>;
   const drums: Partial<Record<DrumType, Drum>> = {};
@@ -128,7 +141,9 @@ export function sanitizePrefs(raw: unknown): Prefs {
     skipMs: num(p.skipMs, LIMITS.skipMs, d.skipMs, true),
     windowMs: num(p.windowMs, LIMITS.windowMs, d.windowMs, true),
     filter: bool(p.filter, d.filter),
-    hitsRequired: num(p.hitsRequired, LIMITS.hitsRequired, d.hitsRequired, true),
+    // Avant la v3, 5 frappes était le défaut : trop long, on passe à 3. Une valeur choisie à la main est conservée.
+    hitsRequired: version < 3 && p.hitsRequired === 5 ? d.hitsRequired : num(p.hitsRequired, LIMITS.hitsRequired, d.hitsRequired, true),
+    tempoOffsetMs: Math.round(num(p.tempoOffsetMs, LIMITS.tempoOffsetMs, d.tempoOffsetMs) / 50) * 50,
     coherencePct: Math.round(num(p.coherencePct, LIMITS.coherencePct, d.coherencePct) * 2) / 2,
     keepAwake: bool(p.keepAwake, d.keepAwake),
     zoomLayout: oneOf<"split" | "combined">(p.zoomLayout, ["split", "combined"], d.zoomLayout),

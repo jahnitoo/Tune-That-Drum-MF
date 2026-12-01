@@ -4,18 +4,21 @@ import { isBluetooth, listInputs, MicError, type MicErrorCode } from "./audio/mi
 import type { HitMessage, WorkerConfig } from "./audio/protocol";
 import { CentsMeter, verdictOf } from "./components/CentsMeter";
 import { Acquisition } from "./components/Acquisition";
+import { fmtSeconds } from "./components/BeatLed";
 import { DrumPanel } from "./components/DrumPanel";
 import { HarmonicBar } from "./components/HarmonicBar";
 import { Spectrogram, STACKED_EQ_PX, STACKED_TOTAL_PX } from "./components/Spectrogram";
 import { Stepper } from "./components/Stepper";
 import { ZoomView } from "./components/ZoomView";
 import { cents, formatNote } from "./dsp/cents";
+import { combineBands } from "./dsp/combine";
 import { MeasureCycle, type CycleView } from "./dsp/cycle";
 import type { Mode } from "./dsp/detect";
 import { analysisPlan } from "./dsp/ranges";
+import { tapIntervalMs } from "./dsp/tempo";
 import { MIC_HELP } from "./lib/micHelp";
 import { LIMITS, loadPrefs, loadPresets, savePrefs, savePresets, TOLERANCE_CENTS, TOLERANCE_LABEL, type Prefs, type Tolerance } from "./lib/prefs";
-import { defaultDrum, drumSummary, fmtHz, refFor, targetFor, TYPES, type Harmonic, type Head, type UserPreset } from "./lib/presets";
+import { defaultDrum, drumSummary, fmtHz, harmonicsLabel, refFor, targetsFor, TYPES, type Harmonic, type Head, type UserPreset } from "./lib/presets";
 import type { DrumType } from "./dsp/ranges";
 import { useWakeLock } from "./lib/wakeLock";
 
@@ -63,9 +66,11 @@ export function App() {
   const running = status === "listening" || status === "analysing";
   const wake = useWakeLock(running && prefs.keepAwake);
   const { drum, mode } = prefs;
-  // Référence H1 (cible du fût pour ce mode et cette peau) et fréquence visée = référence × harmonique.
+  // Référence H1 (cible du fût pour ce mode et cette peau) ; fréquences visées = référence × chaque harmonique choisie.
+  const hs = drum.harmonics;
+  const combined = hs.length > 1;
   const ref = refFor(drum, mode);
-  const target = targetFor(drum, mode);
+  const targets = targetsFor(drum, mode);
   const tol = TOLERANCE_CENTS[prefs.tolerance];
 
   useEffect(() => savePrefs(prefs), [prefs]);
@@ -73,8 +78,9 @@ export function App() {
   const update = useCallback((patch: Partial<Prefs>) => setPrefs((p) => ({ ...p, ...patch })), []);
 
   // Plan d'analyse : plage de recherche + coupures HPF / LPF, adaptés au fût, au type d'accordage
-  // (center / lug, via la cible) et à l'harmonique choisie.
-  const plan = useMemo(() => analysisPlan(drum.type, drum.diameter, mode, ref, drum.harmonic), [drum.type, drum.diameter, mode, ref, drum.harmonic]);
+  // (center / lug, via la cible) et à l'harmonique ou à la combinaison d'harmoniques choisie.
+  const hsKey = hs.join("");
+  const plan = useMemo(() => analysisPlan(drum.type, drum.diameter, mode, ref, hs), [drum.type, drum.diameter, mode, ref, hsKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const band = prefs.filter ? { hpf: plan.hpf, lpf: plan.lpf } : null;
 
   const workerConfig = useMemo<WorkerConfig>(
@@ -82,6 +88,7 @@ export function App() {
       mode,
       fMin: plan.fMin,
       fMax: plan.fMax,
+      bands: plan.bands, // une plage par harmonique : une frappe est analysée dans chacune, avec une seule FFT
       skipMs: prefs.skipMs,
       windowMs: prefs.windowMs,
       filter: prefs.filter ? { hpf: plan.hpf, lpf: plan.lpf } : null,
@@ -92,7 +99,7 @@ export function App() {
 
   // Tout changement de ce qui est mesuré (fût, peau, mode, harmonique, cible, filtre, seuils) purge l'acquisition :
   // les frappes déjà reçues ne se rapportent plus à la même chose. Les préférences, elles, sont conservées.
-  const resetKey = [drum.type, drum.diameter, drum.head, drum.harmonic, mode, target, prefs.filter, prefs.skipMs, prefs.windowMs, prefs.hitsRequired, prefs.coherencePct].join("|");
+  const resetKey = [drum.type, drum.diameter, drum.head, hsKey, mode, ref, prefs.filter, prefs.skipMs, prefs.windowMs, prefs.hitsRequired, prefs.coherencePct].join("|");
   useEffect(() => {
     cycle.setConfig({ required: prefs.hitsRequired, tol: prefs.coherencePct / 100 });
     setView(cycle.view(performance.now()));
@@ -100,14 +107,26 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resetKey]);
 
+  // Rythme de frappe conseillé (diode) : suit la plus basse fréquence mesurée, car c'est elle qui résonne le plus longtemps.
+  const tempoMs = tapIntervalMs(Math.min(...targets), prefs.tempoOffsetMs);
+  // Le rythme repart (premier flash immédiat) au démarrage du micro et quand la valeur figée s'efface : c'est le « top » pour recommencer.
+  const [beatEpoch, setBeatEpoch] = useState(0);
+  useEffect(() => setBeatEpoch((n) => n + 1), [running, view.phase, tempoMs]);
+
+  // Valeurs lues par le gestionnaire de coups (créé une seule fois au démarrage du micro).
+  const live = useRef({ ref, hs });
+  live.current = { ref, hs };
+
   const onHit = useCallback(
     (h: HitMessage) => {
       const now = performance.now();
       setLastHit(h);
       setStatus((s) => (s === "analysing" ? "listening" : s));
-      const outcome = cycle.onHit({ freq: h.freq ?? 0, confidence: h.confidence, accepted: h.accepted && h.freq !== null }, strikeAt.current, now);
+      // Une harmonique : la fréquence mesurée. Plusieurs : écart médian de toutes les harmoniques détectées sur cette frappe.
+      const m = combineBands(h.bands, live.current.ref, live.current.hs);
+      const outcome = cycle.onHit({ freq: m.freq, confidence: m.confidence, accepted: m.accepted, parts: m.parts }, strikeAt.current, now);
       // Rien n'est affiché à la volée : seule la stabilisation (ou le rejet) change l'écran.
-      setRejected(outcome === "rejected" ? (h.reason ?? "mesure peu fiable") : null);
+      setRejected(outcome === "rejected" ? (m.reason ?? "mesure peu fiable") : null);
       setView(cycle.view(now));
     },
     [cycle],
@@ -180,13 +199,16 @@ export function App() {
   const setHead = (h: Head) => {
     if (h !== drum.head) update({ drum: { ...drum, head: h } });
   };
-  const setHarmonic = (h: Harmonic) => {
-    if (h !== drum.harmonic) update({ drum: { ...drum, harmonic: h } });
+  const setHarmonics = (next: Harmonic[]) => {
+    if (next.join("") !== hsKey) update({ drum: { ...drum, harmonics: next } });
   };
 
   // Valeur affichée : uniquement la fréquence stabilisée, pendant les 3 s où elle est figée.
   const result = view.result;
-  const c = result !== null ? cents(result, target) : null;
+  // Une harmonique : écart à sa référence (cible × h). Combinaison : le résultat est exprimé à l'échelle de H1, écart à la cible.
+  const c = result !== null ? cents(result, combined ? ref : targets[0]) : null;
+  // Fréquences réellement mesurées, pour les repères cyan du spectrogramme.
+  const detected = result === null ? [] : combined ? view.parts.map((p) => p.freq) : [result];
   const v = verdictOf(c, tol);
   const meanConf = view.coherent.length ? view.coherent.reduce((a, h) => a + h.confidence, 0) / view.coherent.length : 0;
   const settings = engine.current?.settings ?? null;
@@ -264,7 +286,7 @@ export function App() {
         </div>
       </div>
 
-      <HarmonicBar refHz={ref} value={drum.harmonic} onChange={setHarmonic} />
+      <HarmonicBar refHz={ref} value={hs} onChange={setHarmonics} />
 
       <section className="ro well" aria-label="Mesure">
         <div className="ro-line">
@@ -274,7 +296,7 @@ export function App() {
           <span className="ro-unit">Hz</span>
           <span className="ro-side">
             <span className="ro-note">{result !== null ? formatNote(result) : "—"}</span>
-            <span className="ro-target">réf. H{drum.harmonic} {target.toFixed(1)} Hz</span>
+            <span className="ro-target">{combined ? `éq. H1 · réf. ${ref.toFixed(1)}` : `réf. ${harmonicsLabel(hs)} ${targets[0].toFixed(1)} Hz`}</span>
           </span>
         </div>
         <div className="ro-status">
@@ -293,7 +315,7 @@ export function App() {
       </section>
 
       <section className="well zone" aria-label="Acquisition">
-        <Acquisition view={view} mode={mode} running={running} />
+        <Acquisition view={view} mode={mode} running={running} refHz={ref} beat={{ intervalMs: tempoMs, epoch: beatEpoch }} />
       </section>
 
       <div className="mic">
@@ -352,8 +374,8 @@ export function App() {
           <Spectrogram
             analyser={analyser}
             sampleRate={engine.current?.sampleRate ?? 48000}
-            target={target}
-            detected={result}
+            targets={targets}
+            detected={detected}
             band={band}
             layout={{ kind: "stacked", eqPx: STACKED_EQ_PX }}
             height={STACKED_TOTAL_PX}
@@ -476,6 +498,20 @@ export function App() {
         </div>
 
         <div className="set-block">
+          <div className="set-row">
+            <span className="set-label">Rythme de frappe (diode)</span>
+            <span className="set-value" data-testid="tempo-value">
+              {fmtSeconds(tempoMs)}
+            </span>
+          </div>
+          <Stepper label="Décalage du rythme" value={prefs.tempoOffsetMs} min={LIMITS.tempoOffsetMs[0]} max={LIMITS.tempoOffsetMs[1]} small={50} big={200} unit=" ms" onChange={(x) => update({ tempoOffsetMs: x })} />
+          <p className="set-note">
+            La diode flashe au rythme conseillé : frappez à chaque flash. Calculé pour le fût (plus la fréquence mesurée est grave, plus le fût résonne et plus on attend) ; le décalage sert à le
+            caler sur votre batterie. Pas de clic sonore : le micro l’entendrait.
+          </p>
+        </div>
+
+        <div className="set-block">
           <label className="set-check">
             <input type="checkbox" checked={prefs.keepAwake} onChange={(e) => update({ keepAwake: e.target.checked })} />
             <span className="set-label">Garder l’écran allumé</span>
@@ -496,7 +532,7 @@ export function App() {
             <dl className="dbg" data-testid="debug">
               <dt>Plage de recherche</dt>
               <dd>
-                {plan.fMin.toFixed(0)} – {plan.fMax.toFixed(0)} Hz (H{drum.harmonic})
+                {plan.fMin.toFixed(0)} – {plan.fMax.toFixed(0)} Hz ({harmonicsLabel(hs)})
               </dd>
               <dt>Filtres</dt>
               <dd>{prefs.filter ? `HPF ${plan.hpf.toFixed(0)} Hz · LPF ${plan.lpf.toFixed(0)} Hz` : "aucun (signal brut)"}</dd>
@@ -511,7 +547,9 @@ export function App() {
               <dt>Dernier coup</dt>
               <dd>
                 {lastHit
-                  ? `${lastHit.freq ? lastHit.freq.toFixed(2) + " Hz" : "rien"} · confiance ${(lastHit.confidence * 100).toFixed(0)} % · ${lastHit.accepted ? "accepté" : "rejeté"}${lastHit.reason ? " (" + lastHit.reason + ")" : ""}`
+                  ? lastHit.bands
+                      .map((b) => `H${b.h} ${b.freq ? b.freq.toFixed(2) + " Hz" : "—"} (${(b.confidence * 100).toFixed(0)} %${b.accepted ? "" : b.reason ? ", " + b.reason : ", rejeté"})`)
+                      .join(" · ")
                   : "—"}
               </dd>
               <dt>Latence d’affichage</dt>
@@ -529,12 +567,13 @@ export function App() {
         <ZoomView
           analyser={analyser}
           sampleRate={engine.current?.sampleRate ?? 48000}
-          target={target}
-          detected={result}
+          targets={targets}
+          detected={detected}
           band={band}
           refHz={ref}
-          harmonic={drum.harmonic}
-          onHarmonic={setHarmonic}
+          harmonics={hs}
+          onHarmonics={setHarmonics}
+          beat={{ intervalMs: tempoMs, epoch: beatEpoch }}
           layout={prefs.zoomLayout}
           onLayout={(l) => update({ zoomLayout: l })}
           mode={mode}
