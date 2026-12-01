@@ -527,6 +527,20 @@ button:disabled {
 .spectro {
   overflow: hidden;
 }
+.mic-zoom {
+  flex: 0 0 auto;
+  height: 44px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  background: transparent;
+  color: var(--voice);
+  font-weight: 600;
+  font-size: 13px;
+}
 .spectro-canvas {
   display: block;
   width: 100%;
@@ -806,4 +820,130 @@ button:disabled {
 .dp-table td.on {
   color: var(--accent);
   font-weight: 700;
+}
+
+/* ---------- Écran zoom : un seul écran, sans défilement ---------- */
+.zoom {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  max-width: 560px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: max(8px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(8px, env(safe-area-inset-bottom, 0px))
+    max(16px, env(safe-area-inset-left, 0px));
+  background: var(--bg);
+}
+.zoom > * {
+  flex: 0 0 auto;
+}
+.zoom-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 48px;
+}
+.zoom-back {
+  height: 44px;
+  padding: 0 16px 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 700;
+  font-size: 15px;
+}
+.zoom-title {
+  font: 700 18px var(--font-display);
+}
+.zoom-mic {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 0;
+  background: var(--accent);
+  color: var(--accent-ink);
+  display: grid;
+  place-items: center;
+}
+.zoom-mic.on {
+  background: var(--surface-2);
+  color: var(--bad);
+  box-shadow: 0 0 0 2px var(--bad);
+}
+.zoom-read {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 54px;
+  padding: 0 12px;
+}
+.zoom-freq {
+  font: 700 32px/1 var(--font-mono);
+  color: var(--voice);
+  min-width: 5.2ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.zoom-freq.empty {
+  color: #3a4656;
+}
+.zoom-unit {
+  font: 500 14px var(--font-mono);
+  color: var(--muted);
+}
+.zoom-verdict {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: center;
+  font: 700 16px var(--font-display);
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.zoom-verdict.good {
+  color: var(--good);
+}
+.zoom-verdict.near {
+  color: var(--warn);
+}
+.zoom-verdict.off {
+  color: var(--bad);
+}
+.zoom-cents {
+  font-family: var(--font-mono);
+}
+.zoom-count {
+  font: 700 15px var(--font-mono);
+  min-width: 4ch;
+  text-align: right;
+}
+.zoom-modes {
+  display: flex;
+  gap: 6px;
+}
+.zoom-modes .pill {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 8px;
+  font-size: 13px;
+}
+.zoom-modes .pill:first-child {
+  flex: 2 1 0;
+}
+.zoom > .zoom-graph {
+  flex: 1 1 0;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+}
+.zoom-graph .spectro-canvas {
+  position: absolute;
+  inset: 0;
 }

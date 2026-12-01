@@ -1,27 +1,26 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Engine } from "./audio/engine";
 import { isBluetooth, listInputs, MicError, type MicErrorCode } from "./audio/mic";
 import type { HitMessage, WorkerConfig } from "./audio/protocol";
 import { CentsMeter, verdictOf } from "./components/CentsMeter";
 import { Acquisition } from "./components/Acquisition";
 import { DrumPanel } from "./components/DrumPanel";
-import { Spectrogram } from "./components/Spectrogram";
+import { HarmonicBar } from "./components/HarmonicBar";
+import { Spectrogram, STACKED_EQ_PX, STACKED_TOTAL_PX } from "./components/Spectrogram";
 import { Stepper } from "./components/Stepper";
+import { ZoomView } from "./components/ZoomView";
 import { cents, formatNote } from "./dsp/cents";
 import { MeasureCycle, type CycleView } from "./dsp/cycle";
 import type { Mode } from "./dsp/detect";
 import { analysisPlan } from "./dsp/ranges";
 import { MIC_HELP } from "./lib/micHelp";
 import { LIMITS, loadPrefs, loadPresets, savePrefs, savePresets, TOLERANCE_CENTS, TOLERANCE_LABEL, type Prefs, type Tolerance } from "./lib/prefs";
-import { defaultDrum, drumSummary, fmtHz, harmonicHz, HARMONICS, refFor, targetFor, TYPES, type Harmonic, type Head, type UserPreset } from "./lib/presets";
+import { defaultDrum, drumSummary, fmtHz, refFor, targetFor, TYPES, type Harmonic, type Head, type UserPreset } from "./lib/presets";
 import type { DrumType } from "./dsp/ranges";
 import { useWakeLock } from "./lib/wakeLock";
 
 type Status = "off" | "starting" | "listening" | "analysing";
 
-/** Le spectrogramme occupe le reste du premier écran, entre ces bornes (px CSS). */
-const SPECTRO_MIN = 110;
-const SPECTRO_MAX = 360;
 
 export function App() {
   const [prefs, setPrefs] = useState<Prefs>(loadPrefs);
@@ -39,20 +38,26 @@ export function App() {
   const [inputs, setInputs] = useState<MediaDeviceInfo[]>([]);
   const engine = useRef<Engine | null>(null);
   const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
-  const spectroRef = useRef<HTMLElement>(null);
-  const [spectroH, setSpectroH] = useState(200);
+  const [zoomOpen, setZoomOpen] = useState(false);
 
-  // Hauteur du spectrogramme : jusqu'au bas de l'écran (calculée une fois la page posée, et à chaque redimensionnement).
-  useLayoutEffect(() => {
-    const fit = () => {
-      const el = spectroRef.current;
-      if (!el) return;
-      const top = el.getBoundingClientRect().top + window.scrollY;
-      setSpectroH(Math.round(Math.max(SPECTRO_MIN, Math.min(SPECTRO_MAX, window.innerHeight - top - 8))));
-    };
-    fit();
-    window.addEventListener("resize", fit);
-    return () => window.removeEventListener("resize", fit);
+  // Écran zoom : une entrée d'historique est ajoutée à l'ouverture, pour que le geste ou le bouton « retour »
+  // d'Android ramène à l'accordeur au lieu de quitter la page.
+  const openZoom = () => {
+    try {
+      history.pushState({ zoom: 1 }, "", "#spectre");
+    } catch {
+      /* historique indisponible (aperçu) : le bouton Retour de l'écran suffit */
+    }
+    setZoomOpen(true);
+  };
+  const closeZoom = () => {
+    if (history.state && history.state.zoom) history.back();
+    else setZoomOpen(false);
+  };
+  useEffect(() => {
+    const onPop = () => setZoomOpen(false);
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
   }, []);
 
   const running = status === "listening" || status === "analysing";
@@ -259,14 +264,7 @@ export function App() {
         </div>
       </div>
 
-      <div className="harm" role="group" aria-label="Harmonique mesurée">
-        {HARMONICS.map((h) => (
-          <button key={h} type="button" className={"harm-btn" + (drum.harmonic === h ? " on" : "")} aria-pressed={drum.harmonic === h} onClick={() => setHarmonic(h)}>
-            <span className="harm-name">H{h}</span>
-            <span className="harm-hz">{fmtHz(harmonicHz(ref, h))} Hz</span>
-          </button>
-        ))}
-      </div>
+      <HarmonicBar refHz={ref} value={drum.harmonic} onChange={setHarmonic} />
 
       <section className="ro well" aria-label="Mesure">
         <div className="ro-line">
@@ -328,12 +326,18 @@ export function App() {
                     : "Écran : maintien en attente"}
           </span>
         </div>
+        <button type="button" className="mic-zoom" onClick={openZoom} aria-label="Ouvrir le spectre en grand">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+            <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          <span>Zoom</span>
+        </button>
         <span className="mic-level" aria-hidden="true">
           <span style={{ height: `${Math.min(100, Math.sqrt(level.rms) * 300)}%` }} />
         </span>
       </div>
 
-      <section ref={spectroRef} className="well spectro" style={{ height: spectroH }} aria-label="Spectrogramme">
+      <section className="well spectro" style={{ height: STACKED_TOTAL_PX + 2 }} aria-label="Spectrogramme">
         {micError ? (
           <div className="err" role="alert">
             <p className="err-title">{MIC_HELP[micError.code].title}</p>
@@ -344,8 +348,16 @@ export function App() {
             </ol>
             {micError.detail && <p className="err-detail">{micError.detail}</p>}
           </div>
-        ) : (
-          <Spectrogram analyser={analyser} sampleRate={engine.current?.sampleRate ?? 48000} target={target} detected={result} band={band} height={spectroH - 2} />
+        ) : zoomOpen ? null /* une seule boucle de dessin à la fois : l'écran zoom a pris le relais */ : (
+          <Spectrogram
+            analyser={analyser}
+            sampleRate={engine.current?.sampleRate ?? 48000}
+            target={target}
+            detected={result}
+            band={band}
+            layout={{ kind: "stacked", eqPx: STACKED_EQ_PX }}
+            height={STACKED_TOTAL_PX}
+          />
         )}
       </section>
 
@@ -512,6 +524,29 @@ export function App() {
           )}
         </div>
       </section>
+
+      {zoomOpen && (
+        <ZoomView
+          analyser={analyser}
+          sampleRate={engine.current?.sampleRate ?? 48000}
+          target={target}
+          detected={result}
+          band={band}
+          refHz={ref}
+          harmonic={drum.harmonic}
+          onHarmonic={setHarmonic}
+          layout={prefs.zoomLayout}
+          onLayout={(l) => update({ zoomLayout: l })}
+          mode={mode}
+          view={view}
+          cents={c}
+          verdict={v}
+          running={running}
+          starting={status === "starting"}
+          onToggleMic={running ? stop : start}
+          onClose={closeZoom}
+        />
+      )}
 
       {panelOpen && (
         <DrumPanel

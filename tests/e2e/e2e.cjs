@@ -45,19 +45,24 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
     const waitCleared = (ms = 8000) => page.waitForFunction(() => document.querySelector("[data-testid=freq]").textContent.trim() === "---.-", null, { timeout: ms });
     const bottomOf = (sel) => page.evaluate((s) => document.querySelector(s).getBoundingClientRect().bottom, sel);
 
-    // --- Mise en page : tout tient dans le premier écran. ---
+    // --- Mise en page : les contrôles d'accordage tiennent dans le premier écran ; les graphiques, triplés en hauteur, le prolongent. ---
     const layout = async (label) => {
-      const [zone, mic, spectro] = [await bottomOf(".zone"), await bottomOf(".mic"), await bottomOf(".spectro")];
-      const h = await page.evaluate(() => document.querySelector(".spectro").getBoundingClientRect().height);
+      const [zone, mic] = [await bottomOf(".zone"), await bottomOf(".mic")];
+      const sp = await page.evaluate(() => {
+        const r = document.querySelector(".spectro").getBoundingClientRect();
+        const c = document.querySelector(".spectro canvas").dataset;
+        return { top: r.top + scrollY, h: r.height, eq: +c.eqH, wf: +c.wfH };
+      });
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
-      check(zone <= 780 && mic <= 780 && spectro <= 780, `${label} : bas acquisition ${Math.round(zone)}, micro ${Math.round(mic)}, spectrogramme ${Math.round(spectro)} px (≤ 780)`);
-      check(h >= 110, `${label} : spectrogramme de ${Math.round(h)} px de haut (≥ 110)`);
+      check(zone <= 780 && mic <= 780, `${label} : bas de l'acquisition ${Math.round(zone)} px, bas du bouton micro ${Math.round(mic)} px (≤ 780)`);
+      check(sp.top < 700, `${label} : les graphiques démarrent dans le premier écran (y = ${Math.round(sp.top)} px)`);
+      check(sp.eq === 192 && sp.wf === 300 && Math.abs(sp.h - 510) <= 2, `${label} : EQ ${sp.eq} px + spectrogramme ${sp.wf} px (triple de 64 et ~100), bloc de ${Math.round(sp.h)} px`);
       check(!overflow, `${label} : pas de débordement horizontal`);
     };
     await layout("accueil");
     await page.screenshot({ path: path.join(OUT, "1-accueil.png") });
 
-    const blocks = [".drumsel", ".toggles", ".harm", ".ro", ".meter-well", ".zone", ".mic", ".spectro"];
+    const blocks = [".drumsel", ".toggles", ".harm", ".ro", ".meter-well", ".zone", ".mic"]; // le bloc des graphiques est vérifié à part
     const rects = () => page.evaluate((b) => b.map((s) => JSON.stringify(document.querySelector(s).getBoundingClientRect())), blocks);
     const before = await rects();
     await page.tap(".mic-btn");
@@ -135,6 +140,76 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
     check(Math.abs(centsOf(f, 400)) < 1, `H2 : ${f} Hz affiché pour 400 Hz joué, écart à la référence ×2 : ${centsOf(f, 400).toFixed(2)} c`);
     check((await page.getAttribute("[data-testid=verdict]", "data-verdict")) === "good", "H2 : verdict ACCORDÉ");
     await page.screenshot({ path: path.join(OUT, "5-h2.png") });
+
+    // --- Écran zoom : EQ et spectrogramme 50 / 50 sur un seul écran, H1 H2 H3, combiné, retour ---
+    check((await page.$$(".zoom")).length === 0, "écran zoom fermé par défaut");
+    await page.tap(".mic-zoom");
+    await page.waitForSelector(".zoom");
+    const zr = await page.evaluate(() => {
+      const r = (s) => document.querySelector(s).getBoundingClientRect();
+      const c = document.querySelector(".zoom-graph canvas").dataset;
+      return { zoom: r(".zoom"), graph: r(".zoom-graph"), c: { layout: c.layout, eq: +c.eqH, wf: +c.wfH, h: +c.h }, scrollW: document.documentElement.scrollWidth > innerWidth };
+    });
+    check(Math.round(zr.zoom.height) === 780 && zr.graph.bottom <= 780 && !zr.scrollW, `écran zoom : tient dans un seul écran (haut ${Math.round(zr.zoom.height)} px, graphiques jusqu'à ${Math.round(zr.graph.bottom)} px)`);
+    check(zr.c.layout === "half" && Math.abs(zr.c.eq - zr.c.wf) <= 1, `EQ ${zr.c.eq} px et spectrogramme ${zr.c.wf} px : 50 % / 50 % (à 1 px près)`);
+    check(zr.graph.height > 480, `graphiques en grand : ${Math.round(zr.graph.height)} px de haut`);
+    check((await page.$$(".spectro canvas")).length === 0, "une seule boucle de dessin : le graphique de l'accordeur est retiré pendant le zoom");
+    check((await txt(".zoom .harm")).includes("H1") && (await txt(".zoom .harm")).includes("H3"), "H1 | H2 | H3 présents sur l'écran zoom");
+    check((await txt(".zoom .harm-btn.on")).includes("H2"), "le réglage H2 de l'accordeur est retrouvé sur l'écran zoom");
+    await page.screenshot({ path: path.join(OUT, "5b-zoom-50-50.png") });
+
+    // La mesure s'affiche aussi sur l'écran zoom.
+    await page.waitForFunction(() => document.querySelector("[data-testid=zoom-freq]").textContent.trim() !== "---.-", null, { timeout: 25000 });
+    const zf = parseFloat(await txt("[data-testid=zoom-freq]"));
+    check(Math.abs(centsOf(zf, 400)) < 1 && (await txt("[data-testid=zoom-verdict]")).includes("ACCORDÉ"), `écran zoom : ${zf} Hz affiché, ACCORDÉ (référence H2 400 Hz)`);
+
+    // H1 | H2 | H3 depuis l'écran zoom : c'est le même réglage que sur l'accordeur.
+    await page.tap(".zoom .harm-btn:has-text('H3')");
+    check((await txt(".zoom .harm-btn.on")).includes("H3"), "H3 choisi depuis l'écran zoom");
+    // La purge passe par un effet React : on attend l'affichage effacé (au plus 1 s) au lieu de lire dans la même milliseconde.
+    const purged = await page
+      .waitForFunction(() => document.querySelector("[data-testid=zoom-freq]").textContent.trim() === "---.-", null, { timeout: 1000 })
+      .then(() => true, () => false);
+    check(purged, "changement d'harmonique depuis le zoom : acquisition purgée");
+
+    // Combiné : un seul graphique.
+    await page.tap(".zoom-modes .pill:has-text('Combiné')");
+    const cb = await page.evaluate(() => {
+      const c = document.querySelector(".zoom-graph canvas").dataset;
+      return { layout: c.layout, h: +c.h, eq: +c.eqH, wf: +c.wfH };
+    });
+    check(cb.layout === "overlay" && cb.wf === cb.h - 16 && cb.eq > 0 && cb.eq < cb.wf, `combiné : un seul graphique (waterfall ${cb.wf} px, spectre superposé sur ${cb.eq} px)`);
+    // Le canvas est recréé au changement de disposition : on laisse tourner un instant, puis on compte les pixels dessinés.
+    const drawn = () =>
+      page.evaluate(() => {
+        const c = document.querySelector(".zoom-graph canvas");
+        const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+        let lit = 0;
+        for (let i = 0; i < d.length; i += 4) if (d[i] > 40 || d[i + 1] > 40 || d[i + 2] > 60) lit++;
+        return lit;
+      });
+    await page.waitForTimeout(1800);
+    check((await drawn()) > 3000, "combiné : le graphique est bien dessiné (graduations, waterfall, spectre superposé)");
+    await page.screenshot({ path: path.join(OUT, "5c-zoom-combine.png") });
+    await page.tap(".zoom-modes .pill:has-text('50 / 50')");
+    check((await page.evaluate(() => document.querySelector(".zoom-graph canvas").dataset.layout)) === "half", "retour à la disposition 50 / 50");
+    await page.waitForTimeout(1800);
+    check((await drawn()) > 3000, "50 / 50 : les deux graphiques sont dessinés");
+
+    // Retour à l'accordeur : tout est retrouvé.
+    await page.tap(".zoom-back");
+    check((await page.$$(".zoom")).length === 0, "bouton Retour : écran zoom fermé");
+    check((await txt(".harm-btn.on")).includes("H3") && (await txt(".ro-target")).includes("H3"), "retour à l'accordeur : H3 choisi dans le zoom retrouvé");
+    check((await page.$$(".spectro canvas")).length === 1, "graphique de l'accordeur de retour");
+    check((await txt(".mic-label")).includes("Arrêter"), "le micro tourne toujours après le zoom");
+    // Le geste « retour » d'Android ferme aussi l'écran zoom au lieu de quitter la page.
+    await page.tap(".mic-zoom");
+    await page.waitForSelector(".zoom");
+    await page.goBack();
+    await page.waitForFunction(() => !document.querySelector(".zoom"));
+    check((await txt("[data-testid=drum]")).includes("Caisse claire"), "retour système : ferme le zoom et reste sur l'accordeur");
+    await page.tap(".harm-btn:has-text('H2')"); // on remet H2 pour la suite
+    await page.evaluate(() => (window.__fakeF0 = 400));
 
     // --- Filtrage : adaptatif par défaut, désactivable pour le diagnostic ---
     const filterVal = await txt("[data-testid=filter-value]");

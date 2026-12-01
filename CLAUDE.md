@@ -49,7 +49,7 @@ Peau non harmonique : modes ≈ f, 1,59f, 2,14f, 2,30f, 2,65f. L'attaque est lar
 ### Écran
 - Wake Lock demandé seulement quand le micro écoute, relâché à l'arrêt, re-demandé sur `visibilitychange`. Option "Garder l'écran allumé" cochée par défaut, état affiché en direct. Rappel : verrouiller soi-même le téléphone coupe page et micro.
 ### Mobile / stabilité
-- Écran de référence 412 × 780 px CSS : sélection du fût, mode, peau, harmonique, fréquence, cents-mètre, indicateur d'acquisition et spectrogramme tiennent sans scroller. Vérifié par Playwright à chaque livraison (bas du dernier élément clé ≤ 780).
+- Écran de référence 412 × 780 px CSS : sélection du fût, mode, peau, harmonique, fréquence, cents-mètre, indicateur d'acquisition et bouton micro tiennent sans scroller. Les graphiques (EQ 192 px + spectrogramme 300 px, triple de la v0.5.0) démarrent dans ce premier écran et le prolongent en défilant. Vérifié par Playwright à chaque livraison (bas du bouton micro ≤ 780).
 - Rien ne bouge quand un état change : largeurs fixes pour les boutons à libellé variable, zones réservées à hauteur fixe même vides, griser plutôt que masquer.
 - Curseurs : `SafeSlider` (on attrape la pastille, geste horizontal seulement). Valeurs précises : boutons pas à pas (-10 / -1 / valeur / +1 / +10). Cibles tactiles ≥ 44 px.
 - Classes CSS préfixées par composant (`.meter-…`, `.lugs-…`, `.spectro-…`).
@@ -61,6 +61,7 @@ Peau non harmonique : modes ≈ f, 1,59f, 2,14f, 2,30f, 2,65f. L'attaque est lar
 - localStorage, clés versionnées `drumtuner.prefs.v1`, `drumtuner.presets.v1`. Fusion avec les défauts au chargement et bornage de chaque valeur lue.
 - Écran principal : sélecteur de type de fût à flèches (comme le sélecteur d'exercice de Holy Pitch!) + bouton « Réglages » qui ouvre la config du fût ; dessous, bascules Lug / Center et Frappe / Réso, puis H1 | H2 | H3 avec les fréquences. Chaque type garde sa dernière config, harmonique comprise (`prefs.drums`), chaque peau ses cibles (`drum.targets.batter|reso`). Les anciennes prefs v0.2.0 (`targetCenter`/`targetLug`) sont reprises comme cibles de frappe.
 - Table des fréquences (`frequencyTable` dans `presets.ts`) : center frappe, center réso, lug frappe, lug réso, chacune en H1 / H2 / H3, affichée dans le panneau du fût.
+- Écran zoom (v0.6.0) : bouton « Zoom » à côté du micro, ouvre un écran fixe sans défilement (Retour, micro, H1 | H2 | H3, mesure du moment, disposition, graphiques). Dispositions : « EQ et spectrogramme 50 / 50 » ou « Combiné » (spectre superposé au waterfall). L'harmonique est le MÊME réglage que sur l'accordeur. L'ouverture ajoute une entrée d'historique (`#spectre`) : le retour système d'Android ferme le zoom. Un seul `Spectrogram` dessine à la fois (celui de l'accordeur est retiré pendant le zoom).
 - Plus de schéma des tirants (v0.5.0) : le mode lug est une mesure libre, sans tirant sélectionné ni mémorisé.
 
 ## Look and feel (identique à Holy Pitch!)

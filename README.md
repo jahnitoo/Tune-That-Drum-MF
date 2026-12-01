@@ -38,7 +38,7 @@ src/audio/
   capture.worklet.ts  AudioWorklet : transmet les échantillons bruts au worker
   dsp.worker.ts   Web Worker : tout le pipeline de mesure
   engine.ts       micro → AnalyserNode (affichage) + worklet → worker (mesure)
-src/components/   cents-mètre LED, acquisition, spectrogramme, panneau du fût, pas à pas
+src/components/   cents-mètre LED, acquisition, spectrogramme, écran zoom, harmoniques, panneau du fût, pas à pas
 src/lib/          préférences et presets (localStorage), aide micro, Wake Lock
 tests/            Vitest (dsp.test.ts), Playwright (e2e/)
 ```

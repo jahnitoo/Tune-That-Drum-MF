@@ -29,6 +29,8 @@ export interface Prefs {
   /** Tolérance entre frappes cohérentes, en % (seuil expérimental : ±2 %). */
   coherencePct: number;
   keepAwake: boolean;
+  /** Écran zoom : EQ et spectrogramme séparés 50 / 50, ou combinés en un seul graphique. */
+  zoomLayout: "split" | "combined";
   deviceId: string;
   debug: boolean;
   /** Version des cibles par défaut (2 = guide Tune-Bot). Sert à migrer les anciennes cibles par défaut. */
@@ -59,6 +61,7 @@ export const DEFAULT_PREFS: Prefs = {
   hitsRequired: 5,
   coherencePct: 2,
   keepAwake: true,
+  zoomLayout: "split",
   deviceId: "",
   debug: false,
   defaultsVersion: DEFAULTS_VERSION,
@@ -128,6 +131,7 @@ export function sanitizePrefs(raw: unknown): Prefs {
     hitsRequired: num(p.hitsRequired, LIMITS.hitsRequired, d.hitsRequired, true),
     coherencePct: Math.round(num(p.coherencePct, LIMITS.coherencePct, d.coherencePct) * 2) / 2,
     keepAwake: bool(p.keepAwake, d.keepAwake),
+    zoomLayout: oneOf<"split" | "combined">(p.zoomLayout, ["split", "combined"], d.zoomLayout),
     deviceId: typeof p.deviceId === "string" ? p.deviceId : "",
     debug: bool(p.debug, d.debug),
     defaultsVersion: DEFAULTS_VERSION,

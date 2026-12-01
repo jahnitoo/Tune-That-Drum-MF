@@ -1,14 +1,17 @@
-// Spectrogramme type Spectroid : spectre instantané + maintien des crêtes en haut,
-// waterfall défilant en dessous (temps vertical, le plus récent en haut), axe log 30 Hz – 2 kHz,
+// Spectrogramme type Spectroid : spectre instantané + maintien des crêtes (le « EQ »),
+// waterfall défilant (temps vertical, le plus récent en haut), axe log 30 Hz – 2 kHz,
 // palette "inferno". Repères verticaux : cible (ambre) et fréquence détectée (cyan).
+// Trois dispositions :
+//  - stacked : EQ de hauteur fixe au-dessus, waterfall en dessous (écran principal) ;
+//  - half    : EQ et waterfall à 50 % / 50 % de la hauteur disponible (écran zoom) ;
+//  - overlay : combiné, un seul graphique : le spectre est tracé par-dessus le waterfall.
 // Affichage seulement : il lit l'AnalyserNode, jamais utilisé pour la mesure.
 import { useEffect, useRef } from "react";
 
 const F_MIN = 30;
 const F_MAX = 2000;
 const TICKS = [50, 100, 200, 500, 1000, 2000];
-const SPECTRUM_H = 64; // px CSS
-const AXIS_H = 16;
+const AXIS_H = 16; // px CSS : bandeau des graduations
 const DB_MIN = -110;
 const DB_MAX = -25;
 
@@ -19,7 +22,40 @@ interface Props {
   detected: number | null;
   /** Bande passante du filtre actif (Hz) : les zones coupées sont assombries. null = pas de filtrage. */
   band: { hpf: number; lpf: number } | null;
-  height: number;
+  layout: SpectroLayout;
+  /** Hauteur en px CSS, ou "fill" pour remplir le parent. */
+  height: number | "fill";
+}
+
+export type SpectroLayout = { kind: "stacked"; eqPx: number } | { kind: "half" } | { kind: "overlay" };
+
+/** Écran principal : hauteurs triplées par rapport à la v0.5.0 (EQ 64 → 192 px, waterfall ~100 → 300 px). */
+export const STACKED_EQ_PX = 192;
+export const STACKED_WATERFALL_PX = 300;
+export const STACKED_TOTAL_PX = STACKED_EQ_PX + AXIS_H + STACKED_WATERFALL_PX;
+
+/** Zones du canvas en pixels device : EQ (courbe), bandeau des graduations, waterfall. */
+export interface Geom {
+  eqTop: number;
+  eqH: number;
+  axisY: number;
+  wfTop: number;
+  wfH: number;
+  /** Zone où l'on trace les lignes de graduation. */
+  gridTop: number;
+  gridH: number;
+}
+
+export function geometry(layout: SpectroLayout, H: number, dpr: number): Geom {
+  const aH = Math.round(AXIS_H * dpr);
+  if (layout.kind === "overlay") {
+    // Axe en haut ; waterfall dessous sur toute la hauteur ; le spectre occupe le bas (45 %) du graphique.
+    const wfH = Math.max(1, H - aH);
+    const eqH = Math.round(wfH * 0.45);
+    return { eqTop: H - eqH, eqH, axisY: 0, wfTop: aH, wfH, gridTop: aH, gridH: wfH };
+  }
+  const eqH = layout.kind === "half" ? Math.max(1, Math.floor((H - aH) / 2)) : Math.round(layout.eqPx * dpr);
+  return { eqTop: 0, eqH, axisY: eqH, wfTop: eqH + aH, wfH: Math.max(1, H - eqH - aH), gridTop: 0, gridH: eqH };
 }
 
 /** Palette inferno approchée par interpolation de points de contrôle. */
@@ -53,7 +89,7 @@ const LUT = infernoLut();
 
 export const xOfFreq = (f: number, w: number) => (Math.log(f / F_MIN) / Math.log(F_MAX / F_MIN)) * w;
 
-export function Spectrogram({ analyser, sampleRate, target, detected, band, height }: Props) {
+export function Spectrogram({ analyser, sampleRate, target, detected, band, layout: layoutProp, height }: Props) {
   const ref = useRef<HTMLCanvasElement>(null);
   // Les repères changent souvent : lus dans la boucle via une ref, sans relancer l'effet.
   const marks = useRef({ target, detected, band });
@@ -66,6 +102,7 @@ export function Spectrogram({ analyser, sampleRate, target, detected, band, heig
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     let W = 0;
     let H = 0;
+    let g: Geom = geometry(layoutProp, 1, dpr);
     let wf: HTMLCanvasElement | null = null;
     let wctx: CanvasRenderingContext2D | null = null;
     let row: ImageData | null = null;
@@ -83,7 +120,13 @@ export function Spectrogram({ analyser, sampleRate, target, detected, band, heig
       canvas.height = H;
       wf = document.createElement("canvas");
       wf.width = W;
-      wf.height = Math.max(1, H - Math.round((SPECTRUM_H + AXIS_H) * dpr));
+      g = geometry(layoutProp, H, dpr);
+      wf.height = g.wfH;
+      // Mesures exposées pour les tests de bout en bout (pixels device).
+      canvas.dataset.layout = layoutProp.kind;
+      canvas.dataset.h = String(H);
+      canvas.dataset.eqH = String(g.eqH);
+      canvas.dataset.wfH = String(g.wfH);
       wctx = wf.getContext("2d")!;
       wctx.fillStyle = "#000004";
       wctx.fillRect(0, 0, wf.width, wf.height);
@@ -107,7 +150,6 @@ export function Spectrogram({ analyser, sampleRate, target, detected, band, heig
 
     let raf = 0;
     const frame = () => {
-      const sH = Math.round(SPECTRUM_H * dpr);
       const aH = Math.round(AXIS_H * dpr);
       if (analyser && wf && wctx && row) {
         analyser.getFloatFrequencyData(data);
@@ -141,19 +183,20 @@ export function Spectrogram({ analyser, sampleRate, target, detected, band, heig
       // Fond et spectre instantané.
       ctx.fillStyle = "#0b0f15";
       ctx.fillRect(0, 0, W, H);
-      if (wf) ctx.drawImage(wf, 0, sH + aH);
-      const yOf = (db: number) => sH - Math.max(0, Math.min(1, (db - DB_MIN) / (DB_MAX - DB_MIN))) * (sH - 2 * dpr);
+      if (wf) ctx.drawImage(wf, 0, g.wfTop);
+      const base = g.eqTop + g.eqH; // bas de la courbe
+      const yOf = (db: number) => base - Math.max(0, Math.min(1, (db - DB_MIN) / (DB_MAX - DB_MIN))) * (g.eqH - 2 * dpr);
       if (analyser) {
         ctx.beginPath();
-        ctx.moveTo(0, sH);
+        ctx.moveTo(0, base);
         for (let x = 0; x < W; x++) ctx.lineTo(x, yOf(cur[x]));
-        ctx.lineTo(W, sH);
+        ctx.lineTo(W, base);
         ctx.closePath();
-        ctx.fillStyle = "rgba(70, 210, 255, 0.18)";
+        ctx.fillStyle = layoutProp.kind === "overlay" ? "rgba(70, 210, 255, 0.10)" : "rgba(70, 210, 255, 0.18)";
         ctx.fill();
         ctx.beginPath();
         for (let x = 0; x < W; x++) (x ? ctx.lineTo : ctx.moveTo).call(ctx, x, yOf(hold[x]));
-        ctx.strokeStyle = "rgba(223, 231, 240, 0.55)";
+        ctx.strokeStyle = layoutProp.kind === "overlay" ? "rgba(223, 231, 240, 0.8)" : "rgba(223, 231, 240, 0.55)";
         ctx.lineWidth = dpr;
         ctx.stroke();
       }
@@ -165,10 +208,10 @@ export function Spectrogram({ analyser, sampleRate, target, detected, band, heig
       for (const f of TICKS) {
         const x = Math.round(xOfFreq(f, W)) + 0.5;
         ctx.fillStyle = "rgba(132, 148, 168, 0.25)";
-        ctx.fillRect(x, 0, 1, sH);
+        ctx.fillRect(x, g.gridTop, 1, g.gridH);
         ctx.fillStyle = "#8494a8";
         const label = f >= 1000 ? `${f / 1000}k` : String(f);
-        ctx.fillText(label, Math.min(W - 10 * dpr, Math.max(10 * dpr, x)), sH + aH / 2);
+        ctx.fillText(label, Math.min(W - 10 * dpr, Math.max(10 * dpr, x)), g.axisY + aH / 2);
       }
 
       // Zones coupées par les filtres : voile sombre (le spectre affiché reste le signal brut du micro).
@@ -198,7 +241,8 @@ export function Spectrogram({ analyser, sampleRate, target, detected, band, heig
       cancelAnimationFrame(raf);
       ro.disconnect();
     };
-  }, [analyser, sampleRate]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [analyser, sampleRate, layoutProp.kind, layoutProp.kind === "stacked" ? layoutProp.eqPx : 0]);
 
-  return <canvas ref={ref} className="spectro-canvas" style={{ height }} aria-label="Spectrogramme" />;
+  return <canvas ref={ref} className="spectro-canvas" style={{ height: height === "fill" ? "100%" : height }} aria-label="Spectrogramme" />;
 }
