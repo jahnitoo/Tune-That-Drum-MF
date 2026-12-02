@@ -2,6 +2,7 @@
 // Clés versionnées ; au chargement : fusion avec les défauts et bornage de chaque valeur lue,
 // pour qu'une ancienne valeur hors limites ne casse rien.
 import type { Mode } from "../dsp/detect";
+import { SHAPE_POINTS, type RefSound } from "../dsp/reference";
 import { DIAMETER_MAX, DIAMETER_MIN, type DrumType } from "../dsp/ranges";
 import { defaultDrum, defaultTargets, HARMONICS, PRESETS_KEY, TYPES, type Drum, type Harmonic, type Head, type Targets, type UserPreset } from "./presets";
 
@@ -33,6 +34,19 @@ export interface Prefs {
   keepAwake: boolean;
   /** Écran zoom : EQ et spectrogramme séparés 50 / 50, ou combinés en un seul graphique. */
   zoomLayout: "split" | "combined";
+  /** Écran zoom : axe resserré sur la bande H1–H2 (vrai) ou vue complète 30 Hz – 2 kHz (faux). */
+  zoomBand: boolean;
+  /**
+   * Mesure automatique (détection de frappe, stabilisation, valeur figée 3 s, diode). Éteinte par défaut : on accorde
+   * à l'œil sur l'EQ, avec le veto de l'oreille, et l'appli ne dit jamais « accordé ».
+   */
+  autoMeasure: boolean;
+  /** RTA à maximum figé affiché sur les graphiques. */
+  showMax: boolean;
+  /** Remise à zéro automatique du maximum figé à chaque nouvelle frappe. */
+  maxAuto: boolean;
+  /** Références perso (« le son qui me plaît »), une par fût, diamètre, peau et mode. Les références laboratoire ne passent jamais ici. */
+  refs: Record<string, RefSound>;
   deviceId: string;
   debug: boolean;
   /** Version des cibles par défaut (2 = guide Tune-Bot). Sert à migrer les anciennes cibles par défaut. */
@@ -67,6 +81,11 @@ export const DEFAULT_PREFS: Prefs = {
   coherencePct: 2,
   keepAwake: true,
   zoomLayout: "split",
+  zoomBand: true,
+  autoMeasure: false,
+  showMax: true,
+  maxAuto: true,
+  refs: {},
   deviceId: "",
   debug: false,
   defaultsVersion: DEFAULTS_VERSION,
@@ -124,6 +143,35 @@ export function sanitizeDrum(raw: unknown, forceType?: DrumType, migrate = false
   };
 }
 
+const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+/** Référence perso lue dans le stockage : null si quoi que ce soit est hors limites (on l'ignore plutôt que de planter). */
+export function sanitizeRef(raw: unknown): RefSound | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Partial<RefSound>;
+  if (!finite(r.f1) || r.f1 < 20 || r.f1 > 2000) return null;
+  if (!finite(r.fLo) || !finite(r.fHi) || r.fLo < 10 || r.fHi > 4000 || r.fHi <= r.fLo * 1.2) return null;
+  if (!Array.isArray(r.shape) || r.shape.length !== SHAPE_POINTS || !r.shape.every(finite)) return null;
+  return {
+    f1: r.f1,
+    f2: finite(r.f2) && r.f2 >= 20 && r.f2 <= 4000 ? r.f2 : null,
+    fLo: r.fLo,
+    fHi: r.fHi,
+    shape: r.shape.map((v) => Math.max(-60, Math.min(20, v))),
+    at: finite(r.at) ? r.at : 0,
+  };
+}
+
+function sanitizeRefs(raw: unknown): Record<string, RefSound> {
+  const out: Record<string, RefSound> = {};
+  if (!raw || typeof raw !== "object") return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>).slice(0, 64)) {
+    const r = sanitizeRef(v);
+    if (r && /^(snare|tom|floor|kick)\|\d+\|(batter|reso)\|(center|lug)$/.test(k)) out[k] = r;
+  }
+  return out;
+}
+
 export function sanitizePrefs(raw: unknown): Prefs {
   const p = (raw && typeof raw === "object" ? raw : {}) as Partial<Prefs>;
   const d = DEFAULT_PREFS;
@@ -147,6 +195,11 @@ export function sanitizePrefs(raw: unknown): Prefs {
     coherencePct: Math.round(num(p.coherencePct, LIMITS.coherencePct, d.coherencePct) * 2) / 2,
     keepAwake: bool(p.keepAwake, d.keepAwake),
     zoomLayout: oneOf<"split" | "combined">(p.zoomLayout, ["split", "combined"], d.zoomLayout),
+    zoomBand: bool(p.zoomBand, d.zoomBand),
+    autoMeasure: bool(p.autoMeasure, d.autoMeasure),
+    showMax: bool(p.showMax, d.showMax),
+    maxAuto: bool(p.maxAuto, d.maxAuto),
+    refs: sanitizeRefs(p.refs),
     deviceId: typeof p.deviceId === "string" ? p.deviceId : "",
     debug: bool(p.debug, d.debug),
     defaultsVersion: DEFAULTS_VERSION,

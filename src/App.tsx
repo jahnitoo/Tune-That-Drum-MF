@@ -7,7 +7,7 @@ import { Acquisition } from "./components/Acquisition";
 import { fmtSeconds } from "./components/BeatLed";
 import { DrumPanel } from "./components/DrumPanel";
 import { HarmonicBar } from "./components/HarmonicBar";
-import { Spectrogram, STACKED_EQ_PX, STACKED_TOTAL_PX } from "./components/Spectrogram";
+import { Spectrogram, STACKED_EQ_PX, STACKED_TOTAL_PX, type Capture, type LabMark } from "./components/Spectrogram";
 import { Stepper } from "./components/Stepper";
 import { ZoomView } from "./components/ZoomView";
 import { cents, formatNote } from "./dsp/cents";
@@ -15,7 +15,9 @@ import { combineBands } from "./dsp/combine";
 import { MeasureCycle, type CycleView } from "./dsp/cycle";
 import type { Mode } from "./dsp/detect";
 import { analysisPlan } from "./dsp/ranges";
+import { extractReference, refKey } from "./dsp/reference";
 import { tapIntervalMs } from "./dsp/tempo";
+import { bandRange, FULL_RANGE } from "./dsp/viewband";
 import { MIC_HELP } from "./lib/micHelp";
 import { LIMITS, loadPrefs, loadPresets, savePrefs, savePresets, TOLERANCE_CENTS, TOLERANCE_LABEL, type Prefs, type Tolerance } from "./lib/prefs";
 import { defaultDrum, drumSummary, fmtHz, harmonicsLabel, refFor, targetsFor, TYPES, type Harmonic, type Head, type UserPreset } from "./lib/presets";
@@ -36,6 +38,11 @@ export function App() {
   const strikeAt = useRef(0);
   const [rejected, setRejected] = useState<string | null>(null);
   const [lastHit, setLastHit] = useState<HitMessage | null>(null);
+  // RTA à maximum figé : la clé change pour le remettre à zéro. Référence perso : retour d'information et accès à la capture.
+  const [maxResetKey, setMaxResetKey] = useState(0);
+  const [refNote, setRefNote] = useState("");
+  const refNoteTimer = useRef(0);
+  const captureRef = useRef<(() => Capture | null) | null>(null);
   const [level, setLevel] = useState({ rms: 0, floor: 0 });
   const [panelOpen, setPanelOpen] = useState(false);
   const [inputs, setInputs] = useState<MediaDeviceInfo[]>([]);
@@ -71,6 +78,11 @@ export function App() {
   const combined = hs.length > 1;
   const ref = refFor(drum, mode);
   const targets = targetsFor(drum, mode);
+  // Références laboratoire (ambre) : jamais modifiées. Référence perso (violet) : une par fût, diamètre, peau et mode.
+  const labMarks: LabMark[] = hs.map((h, i) => ({ f: targets[i], label: `H${h}` }));
+  const personalKey = refKey(drum.type, drum.diameter, drum.head, mode);
+  const personal = prefs.refs[personalKey] ?? null;
+  const zoomRange = prefs.zoomBand ? bandRange(ref, hs) : FULL_RANGE;
   const tol = TOLERANCE_CENTS[prefs.tolerance];
 
   useEffect(() => savePrefs(prefs), [prefs]);
@@ -99,7 +111,7 @@ export function App() {
 
   // Tout changement de ce qui est mesuré (fût, peau, mode, harmonique, cible, filtre, seuils) purge l'acquisition :
   // les frappes déjà reçues ne se rapportent plus à la même chose. Les préférences, elles, sont conservées.
-  const resetKey = [drum.type, drum.diameter, drum.head, hsKey, mode, ref, prefs.filter, prefs.skipMs, prefs.windowMs, prefs.hitsRequired, prefs.coherencePct].join("|");
+  const resetKey = [drum.type, drum.diameter, drum.head, hsKey, mode, ref, prefs.filter, prefs.skipMs, prefs.windowMs, prefs.hitsRequired, prefs.coherencePct, prefs.autoMeasure].join("|");
   useEffect(() => {
     cycle.setConfig({ required: prefs.hitsRequired, tol: prefs.coherencePct / 100 });
     setView(cycle.view(performance.now()));
@@ -114,14 +126,16 @@ export function App() {
   useEffect(() => setBeatEpoch((n) => n + 1), [running, view.phase, tempoMs]);
 
   // Valeurs lues par le gestionnaire de coups (créé une seule fois au démarrage du micro).
-  const live = useRef({ ref, hs });
-  live.current = { ref, hs };
+  const live = useRef({ ref, hs, autoMeasure: prefs.autoMeasure, maxAuto: prefs.maxAuto });
+  live.current = { ref, hs, autoMeasure: prefs.autoMeasure, maxAuto: prefs.maxAuto };
 
   const onHit = useCallback(
     (h: HitMessage) => {
       const now = performance.now();
       setLastHit(h);
       setStatus((s) => (s === "analysing" ? "listening" : s));
+      // Mesure automatique éteinte (défaut) : la frappe n'alimente ni l'acquisition ni l'écran, on accorde à l'œil.
+      if (!live.current.autoMeasure) return;
       // Une harmonique : la fréquence mesurée. Plusieurs : écart médian de toutes les harmoniques détectées sur cette frappe.
       const m = combineBands(h.bands, live.current.ref, live.current.hs);
       const outcome = cycle.onHit({ freq: m.freq, confidence: m.confidence, accepted: m.accepted, parts: m.parts }, strikeAt.current, now);
@@ -151,6 +165,8 @@ export function App() {
       await e.start(prefs.deviceId || undefined, workerConfig, {
         onHit,
         onOnset: () => {
+          // Nouvelle frappe : le maximum figé repart, il montre alors l'enveloppe de la dernière frappe (option).
+          if (live.current.maxAuto) setMaxResetKey((k) => k + 1);
           strikeAt.current = performance.now(); // instant du coup : sert à ignorer les coups donnés pendant la période figée
           setStatus((s) => (s === "listening" ? "analysing" : s));
         },
@@ -203,6 +219,28 @@ export function App() {
     if (next.join("") !== hsKey) update({ drum: { ...drum, harmonics: next } });
   };
 
+  const flashRef = (msg: string) => {
+    setRefNote(msg);
+    window.clearTimeout(refNoteTimer.current);
+    refNoteTimer.current = window.setTimeout(() => setRefNote(""), 4500);
+  };
+  /** « Mémoriser ce son » : garde le centre de la bosse H1, le pic H2 et la forme autour de H1 du maximum figé courant. */
+  const memorize = () => {
+    if (!running) return flashRef("Démarrez le micro, frappez, puis mémorisez.");
+    const cap = captureRef.current?.();
+    const r = cap ? extractReference(cap.maxDb, cap.binHz, ref) : null;
+    if (!r) return flashRef("Rien d’assez net à mémoriser : frappez, puis réessayez.");
+    update({ refs: { ...prefs.refs, [personalKey]: r } });
+    flashRef(`Mémorisé : H1 ${r.f1.toFixed(1)} Hz${r.f2 !== null ? ` · H2 ${r.f2.toFixed(1)} Hz` : ""}`);
+  };
+  /** Efface la référence perso seulement : les références laboratoire ne sont jamais touchées. */
+  const clearPersonal = () => {
+    const rest = { ...prefs.refs };
+    delete rest[personalKey];
+    update({ refs: rest });
+    flashRef("Référence perso effacée. Les références laboratoire restent.");
+  };
+
   // Valeur affichée : uniquement la fréquence stabilisée, pendant les 3 s où elle est figée.
   const result = view.result;
   // Une harmonique : écart à sa référence (cible × h). Combinaison : le résultat est exprimé à l'échelle de H1, écart à la cible.
@@ -251,7 +289,7 @@ export function App() {
             {drumSummary(drum)}
           </span>
           <span className="drumsel-sub">
-            {drum.lugs} tirants · cible {fmtHz(ref)} Hz
+            {drum.lugs} tirants · {fmtHz(ref)} Hz
           </span>
         </div>
         <button type="button" className="drumsel-arrow" onClick={() => cycleType(1)} aria-label="Type de fût suivant">
@@ -288,35 +326,46 @@ export function App() {
 
       <HarmonicBar refHz={ref} value={hs} onChange={setHarmonics} />
 
-      <section className="ro well" aria-label="Mesure">
-        <div className="ro-line">
-          <span className={"ro-freq" + (result !== null ? "" : " empty")} data-testid="freq">
-            {result !== null ? result.toFixed(1) : "---.-"}
-          </span>
-          <span className="ro-unit">Hz</span>
-          <span className="ro-side">
-            <span className="ro-note">{result !== null ? formatNote(result) : "—"}</span>
-            <span className="ro-target">{combined ? `éq. H1 · réf. ${ref.toFixed(1)}` : `réf. ${harmonicsLabel(hs)} ${targets[0].toFixed(1)} Hz`}</span>
-          </span>
-        </div>
-        <div className="ro-status">
-          <span className={"ro-dot " + status} aria-hidden="true" />
-          <span className="ro-status-txt" data-testid="status">
-            {statusText}
-          </span>
-          <span className="ro-conf" title="Confiance moyenne des frappes cohérentes">
-            <span className="ro-conf-bar" style={{ width: `${Math.round(meanConf * 100)}%` }} />
-          </span>
-        </div>
-      </section>
+      {prefs.autoMeasure ? (
+        <>
+        <section className="ro well" aria-label="Mesure">
+          <div className="ro-line">
+            <span className={"ro-freq" + (result !== null ? "" : " empty")} data-testid="freq">
+              {result !== null ? result.toFixed(1) : "---.-"}
+            </span>
+            <span className="ro-unit">Hz</span>
+            <span className="ro-side">
+              <span className="ro-note">{result !== null ? formatNote(result) : "—"}</span>
+              <span className="ro-target">{combined ? `éq. H1 · réf. ${ref.toFixed(1)}` : `réf. ${harmonicsLabel(hs)} ${targets[0].toFixed(1)} Hz`}</span>
+            </span>
+          </div>
+          <div className="ro-status">
+            <span className={"ro-dot " + status} aria-hidden="true" />
+            <span className="ro-status-txt" data-testid="status">
+              {statusText}
+            </span>
+            <span className="ro-conf" title="Confiance moyenne des frappes cohérentes">
+              <span className="ro-conf-bar" style={{ width: `${Math.round(meanConf * 100)}%` }} />
+            </span>
+          </div>
+        </section>
 
-      <section className="well meter-well" aria-label="Écart à la cible" data-testid="verdict" data-verdict={v ?? ""}>
-        <CentsMeter cents={c} tol={tol} pending={status === "analysing"} />
-      </section>
+        <section className="well meter-well" aria-label="Écart à la cible" data-testid="verdict" data-verdict={v ?? ""}>
+          <CentsMeter cents={c} tol={tol} pending={status === "analysing"} />
+        </section>
 
-      <section className="well zone" aria-label="Acquisition">
-        <Acquisition view={view} mode={mode} running={running} refHz={ref} beat={{ intervalMs: tempoMs, epoch: beatEpoch }} />
-      </section>
+        <section className="well zone" aria-label="Acquisition">
+          <Acquisition view={view} mode={mode} running={running} refHz={ref} beat={{ intervalMs: tempoMs, epoch: beatEpoch }} />
+        </section>
+        </>
+      ) : (
+        <section className="well auto-off" aria-label="Mesure automatique" data-testid="auto-off">
+          <p className="auto-off-txt">Mesure automatique éteinte : l’EQ est votre instrument, l’oreille a le dernier mot.</p>
+          <button type="button" className="pill" onClick={() => update({ autoMeasure: true })}>
+            Activer la mesure auto
+          </button>
+        </section>
+      )}
 
       <div className="mic">
         <button
@@ -374,17 +423,36 @@ export function App() {
           <Spectrogram
             analyser={analyser}
             sampleRate={engine.current?.sampleRate ?? 48000}
-            targets={targets}
+            targets={labMarks}
             detected={detected}
             band={band}
             layout={{ kind: "stacked", eqPx: STACKED_EQ_PX }}
             height={STACKED_TOTAL_PX}
+            showMax={prefs.showMax}
+            maxResetKey={maxResetKey}
+            personal={personal}
           />
         )}
       </section>
 
       <section className="settings" aria-label="Réglages">
         <h2 className="settings-title">Réglages</h2>
+
+        <div className="set-block">
+          <label className="set-check">
+            <input type="checkbox" checked={prefs.autoMeasure} onChange={(e) => update({ autoMeasure: e.target.checked })} />
+            <span className="set-label">Mesure automatique</span>
+          </label>
+          <p className="set-note">
+            Détection de frappe, stabilisation sur plusieurs frappes, valeur figée 3 s et diode de rythme. Éteinte par défaut : on accorde à l’œil sur l’EQ, avec le veto de l’oreille. Les réglages de
+            la mesure (filtrage, frappes cohérentes, rythme…) ci-dessous ne servent que si elle est allumée.
+          </p>
+          <label className="set-check">
+            <input type="checkbox" checked={prefs.maxAuto} onChange={(e) => update({ maxAuto: e.target.checked })} />
+            <span className="set-label">Max figé : remise à zéro à chaque frappe</span>
+          </label>
+          <p className="set-note">Le maximum figé montre alors l’enveloppe de la dernière frappe, et c’est elle que « Mémoriser ce son » retient. Sinon, remettez-le à zéro avec RAZ.</p>
+        </div>
 
         <div className="set-block">
           <div className="set-row">
@@ -567,7 +635,7 @@ export function App() {
         <ZoomView
           analyser={analyser}
           sampleRate={engine.current?.sampleRate ?? 48000}
-          targets={targets}
+          targets={labMarks}
           detected={detected}
           band={band}
           refHz={ref}
@@ -576,6 +644,19 @@ export function App() {
           beat={{ intervalMs: tempoMs, epoch: beatEpoch }}
           layout={prefs.zoomLayout}
           onLayout={(l) => update({ zoomLayout: l })}
+          zoomBand={prefs.zoomBand}
+          onZoomBand={(zb) => update({ zoomBand: zb })}
+          range={zoomRange}
+          showMax={prefs.showMax}
+          onShowMax={(sm) => update({ showMax: sm })}
+          maxResetKey={maxResetKey}
+          onResetMax={() => setMaxResetKey((k) => k + 1)}
+          personal={personal}
+          captureRef={captureRef}
+          onMemorize={memorize}
+          onClearRef={clearPersonal}
+          refNote={refNote}
+          autoMeasure={prefs.autoMeasure}
           mode={mode}
           view={view}
           cents={c}

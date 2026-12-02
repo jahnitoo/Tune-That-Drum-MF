@@ -79,3 +79,56 @@ describe("sélection d'harmoniques et réglages de la v0.7.0", () => {
     expect(sanitizePrefs({ tempoOffsetMs: "x" }).tempoOffsetMs).toBe(0);
   });
 });
+
+describe("références perso et mesure automatique (v0.8.0)", () => {
+  const goodShape = Array.from({ length: 128 }, (_, i) => -i * 0.2);
+  const good = { f1: 168, f2: 361, fLo: 100, fHi: 437, shape: goodShape, at: 1700000000000 };
+  const key = "snare|14|batter|center";
+
+  it("mesure automatique éteinte par défaut, zoom en bande, max figé affiché, RAZ auto", () => {
+    const p = sanitizePrefs({});
+    expect(p.autoMeasure).toBe(false);
+    expect(p.zoomBand).toBe(true);
+    expect(p.showMax).toBe(true);
+    expect(p.maxAuto).toBe(true);
+    expect(p.refs).toEqual({});
+  });
+  it("réglages choisis conservés", () => {
+    const p = sanitizePrefs({ autoMeasure: true, zoomBand: false, showMax: false, maxAuto: false });
+    expect([p.autoMeasure, p.zoomBand, p.showMax, p.maxAuto]).toEqual([true, false, false, false]);
+  });
+  it("une référence perso valide est conservée", () => {
+    const p = sanitizePrefs({ refs: { [key]: good } });
+    expect(p.refs[key]).toMatchObject({ f1: 168, f2: 361, fLo: 100, fHi: 437, at: 1700000000000 });
+    expect(p.refs[key].shape).toHaveLength(128);
+  });
+  it("une référence abîmée (valeurs hors limites, forme de la mauvaise taille, clé inconnue) est ignorée, sans rien casser", () => {
+    const p = sanitizePrefs({
+      refs: {
+        [key]: { ...good, f1: "x" },
+        "snare|14|batter|lug": { ...good, shape: [1, 2, 3] },
+        "tom|12|reso|center": { ...good, fHi: 90 },
+        bidon: good,
+        "kick|22|batter|center": { ...good, shape: goodShape.map((v, i) => (i === 3 ? NaN : v)) },
+      },
+    });
+    expect(p.refs).toEqual({});
+    expect(sanitizePrefs({ refs: "oups" }).refs).toEqual({});
+    expect(sanitizePrefs({ refs: [good] }).refs).toEqual({});
+  });
+  it("H2 absent ou hors limites : H1 et la forme sont gardés", () => {
+    expect(sanitizePrefs({ refs: { [key]: { ...good, f2: null } } }).refs[key].f2).toBeNull();
+    expect(sanitizePrefs({ refs: { [key]: { ...good, f2: 99999 } } }).refs[key].f2).toBeNull();
+  });
+  it("les valeurs de la forme sont bornées", () => {
+    const wild = goodShape.map((_, i) => (i % 2 ? 500 : -500));
+    const s = sanitizePrefs({ refs: { [key]: { ...good, shape: wild } } }).refs[key].shape;
+    expect(Math.max(...s)).toBeLessThanOrEqual(20);
+    expect(Math.min(...s)).toBeGreaterThanOrEqual(-60);
+  });
+  it("les références laboratoire (cibles) ne dépendent jamais des références perso", () => {
+    const a = sanitizePrefs({ drum: defaultDrum("snare") });
+    const b = sanitizePrefs({ drum: defaultDrum("snare"), refs: { [key]: good } });
+    expect(b.drum.targets).toEqual(a.drum.targets);
+  });
+});

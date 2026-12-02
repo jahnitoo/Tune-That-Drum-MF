@@ -1,32 +1,67 @@
 // Spectrogramme type Spectroid : spectre instantané + maintien des crêtes (le « EQ »),
-// waterfall défilant (temps vertical, le plus récent en haut), axe log 30 Hz – 2 kHz,
-// palette "inferno". Repères verticaux : cible (ambre) et fréquence détectée (cyan).
+// waterfall défilant (temps vertical, le plus récent en haut), axe log, palette "inferno".
+//
+// Couches, de la plus neutre à la plus personnelle :
+//  - le spectre vivant (cyan) et ses crêtes à décroissance lente (blanc) ;
+//  - le RTA à MAXIMUM FIGÉ (jaune) : le plus haut atteint par chaque case depuis la dernière remise à zéro, sans jamais
+//    décroître. Remis à zéro à chaque frappe (option) : il montre alors l'enveloppe de la dernière frappe ;
+//  - les références LABORATOIRE (ambre, repères verticaux étiquetés H1, H2…) : calculées, jamais modifiées ;
+//  - la référence PERSO (violet) : repères H1 / H2 en pointillés et FANTÔME de la forme autour de H1, calé sur le
+//    sommet de la bosse H1 du moment (max figé affiché, sinon crêtes) pour comparer les formes ;
+//  - la fréquence mesurée par la mesure automatique, si elle est active (cyan).
+//
 // Trois dispositions :
 //  - stacked : EQ de hauteur fixe au-dessus, waterfall en dessous (écran principal) ;
 //  - half    : EQ et waterfall à 50 % / 50 % de la hauteur disponible (écran zoom) ;
 //  - overlay : combiné, un seul graphique : le spectre est tracé par-dessus le waterfall.
-// Affichage seulement : il lit l'AnalyserNode, jamais utilisé pour la mesure.
+// Affichage seulement : il lit l'AnalyserNode, jamais utilisé pour la mesure automatique.
 import { useEffect, useRef } from "react";
+import { holdMax, shapeAt, type RefSound } from "../dsp/reference";
+import { FULL_RANGE, fmtTick, niceTicks, type FreqRange } from "../dsp/viewband";
 
-const F_MIN = 30;
-const F_MAX = 2000;
-const TICKS = [50, 100, 200, 500, 1000, 2000];
 const AXIS_H = 16; // px CSS : bandeau des graduations
 const DB_MIN = -110;
 const DB_MAX = -25;
+const MAX_FLOOR = -200;
+const AMBER = "rgba(255, 176, 59, 0.9)";
+const CYAN = "rgba(70, 210, 255, 0.9)";
+const VIOLET = "#b48cff";
+const YELLOW = "#ffd166";
+
+/** Repère laboratoire : fréquence et étiquette (H1, H2, H3). */
+export interface LabMark {
+  f: number;
+  label: string;
+}
+
+/** Copie du maximum figé, pour mémoriser une référence perso. */
+export interface Capture {
+  maxDb: Float32Array;
+  binHz: number;
+}
 
 interface Props {
   analyser: AnalyserNode | null;
   sampleRate: number;
-  /** Fréquences visées (ambre) : référence × chaque harmonique sélectionnée. */
-  targets: number[];
-  /** Fréquences réellement mesurées (cyan). */
+  /** Références laboratoire (ambre) : référence × chaque harmonique sélectionnée. */
+  targets: LabMark[];
+  /** Fréquences réellement mesurées par la mesure automatique (cyan). */
   detected: number[];
   /** Bande passante du filtre actif (Hz) : les zones coupées sont assombries. null = pas de filtrage. */
   band: { hpf: number; lpf: number } | null;
   layout: SpectroLayout;
   /** Hauteur en px CSS, ou "fill" pour remplir le parent. */
   height: number | "fill";
+  /** Plage de fréquences affichée (défaut : 30 Hz – 2 kHz). */
+  range?: FreqRange;
+  /** Affiche le RTA à maximum figé. Le maximum est toujours accumulé, même masqué. */
+  showMax?: boolean;
+  /** Change pour remettre le maximum figé à zéro. */
+  maxResetKey?: number;
+  /** Référence perso à afficher (repères violets et fantôme de forme). */
+  personal?: RefSound | null;
+  /** Reçoit une fonction qui renvoie une copie du maximum figé courant (null sans micro). */
+  captureRef?: { current: (() => Capture | null) | null };
 }
 
 export type SpectroLayout = { kind: "stacked"; eqPx: number } | { kind: "half" } | { kind: "overlay" };
@@ -89,13 +124,15 @@ function infernoLut(): Uint8ClampedArray {
 }
 const LUT = infernoLut();
 
-export const xOfFreq = (f: number, w: number) => (Math.log(f / F_MIN) / Math.log(F_MAX / F_MIN)) * w;
+/** Abscisse (0..w) d'une fréquence sur l'axe logarithmique de la plage. */
+export const xOfFreq = (f: number, w: number, range: FreqRange = FULL_RANGE) => (Math.log(f / range.min) / Math.log(range.max / range.min)) * w;
 
-export function Spectrogram({ analyser, sampleRate, targets, detected, band, layout: layoutProp, height }: Props) {
+export function Spectrogram({ analyser, sampleRate, targets, detected, band, layout: layoutProp, height, range: rangeProp, showMax = false, maxResetKey = 0, personal = null, captureRef }: Props) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const range = rangeProp ?? FULL_RANGE;
   // Les repères changent souvent : lus dans la boucle via une ref, sans relancer l'effet.
-  const marks = useRef({ targets, detected, band });
-  marks.current = { targets, detected, band };
+  const marks = useRef({ targets, detected, band, showMax, personal, resetKey: maxResetKey });
+  marks.current = { targets, detected, band, showMax, personal, resetKey: maxResetKey };
 
   useEffect(() => {
     const canvas = ref.current!;
@@ -110,9 +147,20 @@ export function Spectrogram({ analyser, sampleRate, targets, detected, band, lay
     let row: ImageData | null = null;
     let binLo = new Int32Array(0);
     let binHi = new Int32Array(0);
+    let colFx = new Float32Array(0); // position (en cases FFT, fractionnaire) du centre de chaque colonne
+    let colFreq = new Float32Array(0); // fréquence (Hz) du centre de chaque colonne
     let hold = new Float32Array(0);
     let cur = new Float32Array(0);
+    let mx = new Float32Array(0);
     const data = new Float32Array(analyser ? analyser.frequencyBinCount : 1);
+    // RTA à maximum figé : accumulé par case FFT, remis à zéro sur demande.
+    const maxBins = new Float32Array(analyser ? analyser.frequencyBinCount : 1).fill(MAX_FLOOR);
+    let lastReset = marks.current.resetKey;
+    const binHz = analyser ? sampleRate / analyser.fftSize : 1;
+
+    if (captureRef) {
+      captureRef.current = () => (analyser ? { maxDb: maxBins.slice(), binHz } : null);
+    }
 
     const layout = () => {
       const r = canvas.getBoundingClientRect();
@@ -129,6 +177,8 @@ export function Spectrogram({ analyser, sampleRate, targets, detected, band, lay
       canvas.dataset.h = String(H);
       canvas.dataset.eqH = String(g.eqH);
       canvas.dataset.wfH = String(g.wfH);
+      canvas.dataset.fmin = range.min.toFixed(1);
+      canvas.dataset.fmax = range.max.toFixed(1);
       wctx = wf.getContext("2d")!;
       wctx.fillStyle = "#000004";
       wctx.fillRect(0, 0, wf.width, wf.height);
@@ -136,40 +186,58 @@ export function Spectrogram({ analyser, sampleRate, targets, detected, band, lay
       // Pour chaque colonne de pixels : la plage de cases FFT qu'elle couvre (axe log).
       binLo = new Int32Array(W);
       binHi = new Int32Array(W);
-      const binHz = analyser ? sampleRate / analyser.fftSize : 1;
+      colFx = new Float32Array(W);
+      colFreq = new Float32Array(W);
+      const ratio = range.max / range.min;
       for (let x = 0; x < W; x++) {
-        const f0 = F_MIN * Math.pow(F_MAX / F_MIN, x / W);
-        const f1 = F_MIN * Math.pow(F_MAX / F_MIN, (x + 1) / W);
+        const f0 = range.min * Math.pow(ratio, x / W);
+        const f1 = range.min * Math.pow(ratio, (x + 1) / W);
+        const fc = range.min * Math.pow(ratio, (x + 0.5) / W);
         binLo[x] = Math.floor(f0 / binHz);
         binHi[x] = Math.max(binLo[x], Math.floor(f1 / binHz));
+        colFx[x] = fc / binHz;
+        colFreq[x] = fc;
       }
       hold = new Float32Array(W).fill(DB_MIN);
       cur = new Float32Array(W).fill(DB_MIN);
+      mx = new Float32Array(W).fill(MAX_FLOOR);
     };
     layout();
     const ro = new ResizeObserver(layout);
     ro.observe(canvas);
 
+    /** Valeur de la colonne x : max des cases couvertes, ou interpolation linéaire entre deux cases quand la colonne
+     * est plus étroite qu'une case (zoom, graves) pour éviter l'effet d'escalier. */
+    const sample = (arr: ArrayLike<number>, x: number): number => {
+      if (binHi[x] > binLo[x]) {
+        let v = -Infinity;
+        for (let k = binLo[x]; k <= binHi[x]; k++) if (arr[k] > v) v = arr[k];
+        return v;
+      }
+      const fx = colFx[x];
+      const k = Math.floor(fx);
+      const u = fx - k;
+      return arr[k] * (1 - u) + arr[k + 1] * u;
+    };
+
     let raf = 0;
     const frame = () => {
       const aH = Math.round(AXIS_H * dpr);
+      const m = marks.current;
       if (analyser && wf && wctx && row) {
         analyser.getFloatFrequencyData(data);
+        if (m.resetKey !== lastReset) {
+          maxBins.fill(MAX_FLOOR);
+          lastReset = m.resetKey;
+        }
+        holdMax(maxBins, data);
         for (let x = 0; x < W; x++) {
-          // Max des cases couvertes par la colonne (les basses fréquences s'étalent sur plusieurs colonnes :
-          // interpolation linéaire entre cases pour éviter l'effet d'escalier).
-          let v = -Infinity;
-          if (binHi[x] > binLo[x]) {
-            for (let k = binLo[x]; k <= binHi[x]; k++) if (data[k] > v) v = data[k];
-          } else {
-            const fx = (F_MIN * Math.pow(F_MAX / F_MIN, (x + 0.5) / W)) / (sampleRate / analyser.fftSize);
-            const k = Math.floor(fx);
-            const u = fx - k;
-            v = data[k] * (1 - u) + data[k + 1] * u;
-          }
+          let v = sample(data, x);
           if (!Number.isFinite(v)) v = DB_MIN;
           cur[x] = v;
           hold[x] = Math.max(v, hold[x] - 0.25); // crêtes : décroissance lente (~15 dB/s à 60 fps)
+          const mv = sample(maxBins, x);
+          mx[x] = Number.isFinite(mv) ? mv : MAX_FLOOR;
           const t = Math.max(0, Math.min(1, (v - DB_MIN) / (DB_MAX - DB_MIN)));
           const c = Math.round(t * 255) * 3;
           row.data[x * 4] = LUT[c];
@@ -201,40 +269,90 @@ export function Spectrogram({ analyser, sampleRate, targets, detected, band, lay
         ctx.strokeStyle = layoutProp.kind === "overlay" ? "rgba(223, 231, 240, 0.8)" : "rgba(223, 231, 240, 0.55)";
         ctx.lineWidth = dpr;
         ctx.stroke();
+
+        // RTA à maximum figé.
+        if (m.showMax) {
+          ctx.beginPath();
+          for (let x = 0; x < W; x++) (x ? ctx.lineTo : ctx.moveTo).call(ctx, x, yOf(mx[x]));
+          ctx.strokeStyle = YELLOW;
+          ctx.lineWidth = 1.5 * dpr;
+          ctx.stroke();
+        }
+      }
+
+      // Fantôme de la référence perso : forme normalisée, calée sur le sommet de la bosse H1 du moment.
+      const p = m.personal;
+      if (p) {
+        const live = m.showMax ? mx : hold;
+        let top = -Infinity;
+        for (let x = 0; x < W; x++) {
+          const f = colFreq[x];
+          if (f >= p.f1 * 0.8 && f <= p.f1 * 1.25 && live[x] > top) top = live[x];
+        }
+        // Rien de net à comparer (pas de frappe) : le fantôme reste visible à un niveau par défaut.
+        const offset = analyser && top > DB_MIN + 10 ? top : DB_MAX - 25;
+        ctx.beginPath();
+        let pen = false;
+        for (let x = 0; x < W; x++) {
+          const s = shapeAt(p, colFreq[x]);
+          if (s === null) {
+            pen = false;
+            continue;
+          }
+          const y = yOf(offset + s);
+          if (pen) ctx.lineTo(x, y);
+          else ctx.moveTo(x, y);
+          pen = true;
+        }
+        ctx.strokeStyle = VIOLET;
+        ctx.lineWidth = 2 * dpr;
+        ctx.globalAlpha = 0.95;
+        ctx.stroke();
+        ctx.globalAlpha = 1;
       }
 
       // Graduations.
       ctx.font = `500 ${10 * dpr}px "JetBrains Mono", monospace`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      for (const f of TICKS) {
-        const x = Math.round(xOfFreq(f, W)) + 0.5;
+      for (const f of niceTicks(range.min, range.max)) {
+        const x = Math.round(xOfFreq(f, W, range)) + 0.5;
         ctx.fillStyle = "rgba(132, 148, 168, 0.25)";
         ctx.fillRect(x, g.gridTop, 1, g.gridH);
         ctx.fillStyle = "#8494a8";
-        const label = f >= 1000 ? `${f / 1000}k` : String(f);
-        ctx.fillText(label, Math.min(W - 10 * dpr, Math.max(10 * dpr, x)), g.axisY + aH / 2);
+        ctx.fillText(fmtTick(f), Math.min(W - 12 * dpr, Math.max(12 * dpr, x)), g.axisY + aH / 2);
       }
 
       // Zones coupées par les filtres : voile sombre (le spectre affiché reste le signal brut du micro).
-      const b = marks.current.band;
+      const b = m.band;
       if (b) {
         ctx.fillStyle = "rgba(11, 15, 21, 0.62)";
-        const xl = Math.max(0, Math.min(W, xOfFreq(Math.max(b.hpf, F_MIN), W)));
-        const xh = Math.max(0, Math.min(W, xOfFreq(Math.min(b.lpf, F_MAX), W)));
+        const xl = Math.max(0, Math.min(W, xOfFreq(Math.max(b.hpf, range.min), W, range)));
+        const xh = Math.max(0, Math.min(W, xOfFreq(Math.min(b.lpf, range.max), W, range)));
         ctx.fillRect(0, 0, xl, H);
-        if (b.lpf < F_MAX) ctx.fillRect(xh, 0, W - xh, H);
+        if (b.lpf < range.max) ctx.fillRect(xh, 0, W - xh, H);
       }
 
-      // Repères : cible en ambre, détectée en cyan, sur toute la hauteur.
-      const mark = (f: number | null, color: string) => {
-        if (!f || f < F_MIN || f > F_MAX) return;
-        const x = Math.round(xOfFreq(f, W));
+      // Repères verticaux, éventuellement étiquetés (étiquette en haut de la zone des courbes).
+      ctx.font = `700 ${9 * dpr}px "JetBrains Mono", monospace`;
+      ctx.textAlign = "left";
+      const mark = (f: number, color: string, label?: string, dashed = false, labelRow = 0) => {
+        if (!(f >= range.min && f <= range.max)) return;
+        const x = Math.round(xOfFreq(f, W, range));
         ctx.fillStyle = color;
-        ctx.fillRect(x - dpr, 0, 2 * dpr, H);
+        if (dashed) for (let y = 0; y < H; y += 8 * dpr) ctx.fillRect(x - dpr, y, 2 * dpr, 5 * dpr);
+        else ctx.fillRect(x - dpr, 0, 2 * dpr, H);
+        if (label) {
+          const lx = x + 3 * dpr + 18 * dpr > W ? x - 21 * dpr : x + 3 * dpr;
+          ctx.fillText(label, lx, g.gridTop + (10 + labelRow * 11) * dpr);
+        }
       };
-      for (const f of marks.current.targets) mark(f, "rgba(255, 176, 59, 0.9)");
-      for (const f of marks.current.detected) mark(f, "rgba(70, 210, 255, 0.9)");
+      for (const t of m.targets) mark(t.f, AMBER, t.label);
+      if (p) {
+        mark(p.f1, VIOLET, "H1", true, 1);
+        if (p.f2 !== null) mark(p.f2, VIOLET, "H2", true, 1);
+      }
+      for (const f of m.detected) mark(f, CYAN);
 
       raf = requestAnimationFrame(frame);
     };
@@ -242,9 +360,19 @@ export function Spectrogram({ analyser, sampleRate, targets, detected, band, lay
     return () => {
       cancelAnimationFrame(raf);
       ro.disconnect();
+      if (captureRef) captureRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [analyser, sampleRate, layoutProp.kind, layoutProp.kind === "stacked" ? layoutProp.eqPx : 0]);
+  }, [analyser, sampleRate, layoutProp.kind, layoutProp.kind === "stacked" ? layoutProp.eqPx : 0, range.min, range.max]);
+
+  // État des couches, exposé pour les tests de bout en bout (pas dans la boucle de dessin).
+  useEffect(() => {
+    const c = ref.current;
+    if (!c) return;
+    c.dataset.showMax = showMax ? "1" : "0";
+    c.dataset.hasRef = personal ? "1" : "0";
+    c.dataset.labMarks = String(targets.length);
+  }, [showMax, personal, targets.length]);
 
   return <canvas ref={ref} className="spectro-canvas" style={{ height: height === "fill" ? "100%" : height }} aria-label="Spectrogramme" />;
 }

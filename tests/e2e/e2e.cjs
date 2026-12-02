@@ -30,7 +30,7 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
       if (!localStorage.getItem("drumtuner.prefs.v1"))
         localStorage.setItem(
           "drumtuner.prefs.v1",
-          JSON.stringify({ drum: { type: "snare", diameter: 14, lugs: 8, head: "batter", targetCenter: 200, targetLug: 300 }, mode: "center", debug: true }),
+          JSON.stringify({ drum: { type: "snare", diameter: 14, lugs: 8, head: "batter", targetCenter: 200, targetLug: 300 }, mode: "center", debug: true, autoMeasure: true }),
         );
     });
     const page = await ctx.newPage();
@@ -196,7 +196,7 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
     });
     check(Math.round(zr.zoom.height) === 780 && zr.graph.bottom <= 780 && !zr.scrollW, `écran zoom : tient dans un seul écran (haut ${Math.round(zr.zoom.height)} px, graphiques jusqu'à ${Math.round(zr.graph.bottom)} px)`);
     check(zr.c.layout === "half" && Math.abs(zr.c.eq - zr.c.wf) <= 1, `EQ ${zr.c.eq} px et spectrogramme ${zr.c.wf} px : 50 % / 50 % (à 1 px près)`);
-    check(zr.graph.height > 480, `graphiques en grand : ${Math.round(zr.graph.height)} px de haut`);
+    check(zr.graph.height > 340, `graphiques en grand : ${Math.round(zr.graph.height)} px de haut`);
     check((await page.$$(".spectro canvas")).length === 0, "une seule boucle de dessin : le graphique de l'accordeur est retiré pendant le zoom");
     check((await txt(".zoom .harm")).includes("H1") && (await txt(".zoom .harm")).includes("H3"), "H1 | H2 | H3 présents sur l'écran zoom");
     check((await onH(".zoom")) === "2", "le réglage H2 de l'accordeur est retrouvé sur l'écran zoom");
@@ -217,7 +217,7 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
     check(purged, "changement d'harmonique depuis le zoom : acquisition purgée");
 
     // Combiné : un seul graphique.
-    await page.tap(".zoom-modes .pill:has-text('Combiné')");
+    await page.tap(".zoom-modes .seg-btn:has-text('Combiné')");
     const cb = await page.evaluate(() => {
       const c = document.querySelector(".zoom-graph canvas").dataset;
       return { layout: c.layout, h: +c.h, eq: +c.eqH, wf: +c.wfH };
@@ -235,7 +235,7 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
     await page.waitForTimeout(1800);
     check((await drawn()) > 3000, "combiné : le graphique est bien dessiné (graduations, waterfall, spectre superposé)");
     await page.screenshot({ path: path.join(OUT, "5c-zoom-combine.png") });
-    await page.tap(".zoom-modes .pill:has-text('50 / 50')");
+    await page.tap(".zoom-modes .seg-btn:has-text('50 / 50')");
     check((await page.evaluate(() => document.querySelector(".zoom-graph canvas").dataset.layout)) === "half", "retour à la disposition 50 / 50");
     await page.waitForTimeout(1800);
     check((await drawn()) > 3000, "50 / 50 : les deux graphiques sont dessinés");
@@ -322,6 +322,110 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
     });
     await page.tap(".harm [data-h='2']");
 
+
+    // --- Zoom en fréquence, RTA à maximum figé, référence perso ---
+    await page.tap(".harm [data-h='1']");
+    await page.evaluate(() => (window.__fakeF0 = 200));
+    const prefsNow = () => page.evaluate(() => JSON.parse(localStorage.getItem("drumtuner.prefs.v1")));
+    const labBefore = JSON.stringify((await prefsNow()).drum.targets);
+    await page.tap(".mic-zoom");
+    await page.waitForSelector(".zoom");
+    const zinfo = () =>
+      page.evaluate(() => {
+        const d = document.querySelector(".zoom-graph canvas").dataset;
+        return { min: +d.fmin, max: +d.fmax, showMax: d.showMax, hasRef: d.hasRef, lab: +d.labMarks, eqH: +d.eqH };
+      });
+    // Pixels d'une couleur dans la zone des courbes (au-dessus du bandeau des graduations).
+    const colorCount = (rgb) =>
+      page.evaluate((t) => {
+        const c = document.querySelector(".zoom-graph canvas");
+        const eqH = +c.dataset.eqH;
+        const d = c.getContext("2d").getImageData(0, 0, c.width, eqH).data;
+        let n = 0;
+        for (let i = 0; i < d.length; i += 4) if (d[i] >= t.r[0] && d[i] <= t.r[1] && d[i + 1] >= t.g[0] && d[i + 1] <= t.g[1] && d[i + 2] >= t.b[0] && d[i + 2] <= t.b[1]) n++;
+        return n;
+      }, rgb);
+    const YELLOW = { r: [235, 255], g: [195, 225], b: [80, 135] }; // max figé
+    const VIOLET = { r: [150, 215], g: [105, 175], b: [215, 255] }; // référence perso
+    const waitHit = async () => {
+      const h0 = await page.evaluate(() => window.__fakeHits);
+      await page.waitForFunction((h) => window.__fakeHits > h, h0, { timeout: 5000 });
+      await page.waitForTimeout(700);
+    };
+
+    // Zoom en fréquence : bande H1–H2 par défaut, vue complète au choix, H3 élargit la bande.
+    let zi = await zinfo();
+    check(Math.abs(zi.min - 150) < 0.2 && Math.abs(zi.max - 500) < 0.2, `zoom sur la bande H1–H2 par défaut : ${zi.min}–${zi.max} Hz (0,75 à 2,5 × la référence 200 Hz)`);
+    await page.tap(".zoom-modes .seg-btn:has-text('Complet')");
+    zi = await zinfo();
+    check(zi.min === 30 && zi.max === 2000, `vue complète : ${zi.min}–${zi.max} Hz`);
+    await page.tap(".zoom-modes .seg-btn:has-text('Bande H1')");
+    await page.tap(".zoom .harm [data-h='3']");
+    zi = await zinfo();
+    check(Math.abs(zi.max - 750) < 0.2, `H3 choisie : la bande monte jusqu'à ${zi.max} Hz (3,75 ×)`);
+    await page.tap(".zoom .harm [data-h='1']");
+    await page.waitForTimeout(300);
+
+    // RTA à maximum figé : tracé jaune, masquable, remise à zéro.
+    check(zi.showMax === "1" || (await zinfo()).showMax === "1", "max figé affiché par défaut");
+    await waitHit();
+    const yellowOn = await colorCount(YELLOW);
+    check(yellowOn > 150, `max figé : tracé jaune visible (${yellowOn} px)`);
+    await page.tap(".zoom-refbar .pill:has-text('Max figé')");
+    await page.waitForTimeout(250);
+    const yellowOff = await colorCount(YELLOW);
+    check((await zinfo()).showMax === "0" && yellowOff < 30, `max figé masqué : plus de tracé jaune (${yellowOff} px)`);
+    await page.tap(".zoom-refbar .pill:has-text('Max figé')");
+    await page.tap(".zoom-refbar .pill:has-text('RAZ')");
+    check((await zinfo()).showMax === "1", "RAZ du max figé sans erreur, affichage conservé");
+
+    // Mémoriser ce son : centre de la bosse H1, pic H2, forme ; couleur perso ; références laboratoire intactes.
+    check((await zinfo()).hasRef === "0" && /Pas de référence perso/.test(await txt("[data-testid=zoom-ref]")), "aucune référence perso au départ");
+    await waitHit();
+    await page.tap(".zoom-memo");
+    await page.waitForFunction(() => /^Mémorisé/.test(document.querySelector("[data-testid=zoom-ref]").textContent), null, { timeout: 3000 });
+    const memo = (await prefsNow()).refs["snare|14|batter|center"];
+    check(!!memo && Math.abs(memo.f1 - 200) < 8, `référence perso (center) : H1 ${memo && memo.f1.toFixed(1)} Hz pour un fût à 200 Hz`);
+    check(!!memo && memo.f2 !== null && Math.abs(memo.f2 - 427) < 8, `H2 = pic net au-dessus de H1 : ${memo && memo.f2 && memo.f2.toFixed(1)} Hz (le mode 1,59 × H1 est écarté)`);
+    check(!!memo && memo.shape.length === 128 && memo.fLo < memo.f1 && memo.fHi > memo.f1, "forme mémorisée : 128 points autour de H1");
+    check((await zinfo()).hasRef === "1", "référence perso affichée");
+    await page.waitForTimeout(300);
+    const violet = await colorCount(VIOLET);
+    check(violet > 80, `repères et fantôme en violet (${violet} px), distincts de l'ambre des références laboratoire`);
+    check(JSON.stringify((await prefsNow()).drum.targets) === labBefore && (await zinfo()).lab === 1, "références laboratoire intactes après la mémorisation");
+    await page.screenshot({ path: path.join(OUT, "5e-reference-perso.png") });
+
+    // Une référence par fût, peau ET mode : le lug a la sienne.
+    await page.tap(".zoom-back");
+    await page.tap(".seg-btn:has-text('Lug pitch')");
+    await page.evaluate(() => (window.__fakeF0 = 297));
+    await page.tap(".mic-zoom");
+    await page.waitForSelector(".zoom");
+    check((await zinfo()).hasRef === "0", "mode lug : pas de référence (celle du center ne s'applique pas)");
+    await waitHit();
+    await page.tap(".zoom-memo");
+    await page.waitForFunction(() => /^Mémorisé/.test(document.querySelector("[data-testid=zoom-ref]").textContent), null, { timeout: 3000 });
+    const refsTwo = (await prefsNow()).refs;
+    check(Object.keys(refsTwo).sort().join(",") === "snare|14|batter|center,snare|14|batter|lug" && Math.abs(refsTwo["snare|14|batter|lug"].f1 - 297) < 10, "deux références distinctes : center et lug");
+
+    // Effacer ne touche que la référence perso du mode courant.
+    await page.tap(".zoom-back");
+    await page.tap(".seg-btn:has-text('Center pitch')");
+    await page.tap(".mic-zoom");
+    await page.waitForSelector(".zoom");
+    check((await zinfo()).hasRef === "1", "retour en center : sa référence est retrouvée");
+    await page.tap(".zoom-refbar .pill:has-text('Effacer réf.')");
+    await page.waitForFunction(() => document.querySelector(".zoom-graph canvas").dataset.hasRef === "0", null, { timeout: 2000 });
+    const afterClear = await prefsNow();
+    check(!("snare|14|batter|center" in afterClear.refs) && "snare|14|batter|lug" in afterClear.refs, "référence center effacée, celle du lug conservée");
+    check(JSON.stringify(afterClear.drum.targets) === labBefore && (await zinfo()).lab === 1, "références laboratoire toujours intactes après l'effacement");
+    check(await page.$eval(".zoom-refbar .pill:has-text('Effacer réf.')", (b) => b.disabled), "« Effacer réf. » grisé quand il n'y a plus rien à effacer");
+
+    // Retour à l'état attendu par la suite : center, H2 seul, fût à 400 Hz.
+    await page.tap(".zoom-back");
+    await page.tap(".harm [data-h='2']");
+    await page.evaluate(() => (window.__fakeF0 = 400));
+
     // --- Filtrage : adaptatif par défaut, désactivable pour le diagnostic ---
     const filterVal = await txt("[data-testid=filter-value]");
     check(/^\d+ – \d+ Hz$/.test(filterVal.trim()), `filtre adaptatif actif : ${filterVal.trim()}`);
@@ -394,15 +498,17 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
     check((await txt("[data-testid=filter-value]")).trim() === "aucun", "réglage de filtrage conservé");
     const stored = await page.evaluate(() => JSON.parse(localStorage.getItem("drumtuner.presets.v1")));
     check(stored.length === 1 && stored[0].name === "Floor 16 test", "preset conservé après rechargement");
+    const storedRefs = (await page.evaluate(() => JSON.parse(localStorage.getItem("drumtuner.prefs.v1")))).refs;
+    check(Object.keys(storedRefs).join(",") === "snare|14|batter|lug", "référence perso (lug de la caisse claire) conservée après rechargement");
 
     // --- Anciennes cibles par défaut migrées ; prefs corrompues bornées ---
-    await page.evaluate(() => localStorage.setItem("drumtuner.prefs.v1", JSON.stringify({ drum: { type: "snare", diameter: 14, lugs: 10, targetCenter: 220, targetLug: 330 }, mode: "center" })));
+    await page.evaluate(() => localStorage.setItem("drumtuner.prefs.v1", JSON.stringify({ autoMeasure: true, drum: { type: "snare", diameter: 14, lugs: 10, targetCenter: 220, targetLug: 330 }, mode: "center" })));
     await page.reload();
     await page.waitForSelector(".mic-btn");
     check((await txt(".ro-target")).includes("164.8"), "anciennes cibles par défaut migrées : caisse claire center 164,8 Hz");
     check((await txt("[data-testid=acq-count]")).trim() === "0 / 3", "valeurs par défaut : 3 frappes cohérentes requises");
     const count = async (prefs) => {
-      await page.evaluate((v) => localStorage.setItem("drumtuner.prefs.v1", JSON.stringify(v)), prefs);
+      await page.evaluate((v) => localStorage.setItem("drumtuner.prefs.v1", JSON.stringify({ autoMeasure: true, ...v })), prefs);
       await page.reload();
       await page.waitForSelector(".mic-btn");
       return (await txt("[data-testid=acq-count]")).trim();
@@ -415,12 +521,42 @@ const centsOf = (f, t) => 1200 * Math.log2(f / t);
     await count({ drum: { type: "snare", diameter: 14, harmonics: [3, 1, 3] } });
     check((await page.$(".harm .on")) === null && (await page.$$(".harm [data-h]")).length === 6, "sélection non proposée (H1 & H3) : aucun bouton actif, l'écran ne casse pas");
     await page.evaluate(() =>
-      localStorage.setItem("drumtuner.prefs.v1", JSON.stringify({ drum: { type: "zzz", diameter: 99, lugs: 2, targetCenter: -5, harmonic: 9 }, windowMs: 5000, tolerance: "nope", hitsRequired: 99, coherencePct: 40 })),
+      localStorage.setItem("drumtuner.prefs.v1", JSON.stringify({
+          autoMeasure: true,
+          drum: { type: "zzz", diameter: 99, lugs: 2, targetCenter: -5, harmonic: 9 },
+          windowMs: 5000,
+          tolerance: "nope",
+          hitsRequired: 99,
+          coherencePct: 40,
+          refs: { "snare|14|batter|center": { f1: "x", shape: [1, 2, 3] }, "bidon": { f1: 200 } },
+        }),
+      ),
     );
     await page.reload();
     await page.waitForSelector(".mic-btn");
     check((await drumName()) === 'Caisse claire 26"' && (await onH()) === "1", "prefs corrompues : diamètre borné à 26\", harmonique ramenée à H1");
     check((await txt("[data-testid=acq-count]")).trim() === "0 / 8", "prefs corrompues : frappes requises bornées à 8");
+    check((await page.$$eval("canvas", (c) => c[0].dataset.hasRef)) === "0", "références perso corrompues ignorées, sans casser l'écran");
+
+    // --- Mesure automatique éteinte par défaut : l'EQ est l'instrument ---
+    await page.evaluate(() => localStorage.setItem("drumtuner.prefs.v1", JSON.stringify({ drum: { type: "snare", diameter: 14 }, mode: "center" })));
+    await page.reload();
+    await page.waitForSelector(".mic-btn");
+    check((await page.$("[data-testid=auto-off]")) !== null && (await page.$(".zone")) === null && (await page.$(".ro")) === null && (await page.$(".meter-well")) === null, "mesure automatique éteinte par défaut : une bande d'information remplace valeur, cents-mètre et acquisition");
+    check(!/ACCORDÉ/.test(await txt("body")), "aucun verdict « ACCORDÉ » affiché quand la mesure est éteinte");
+    const topOff = await page.evaluate(() => document.querySelector(".spectro").getBoundingClientRect().top + scrollY);
+    check(topOff < 520, `les graphiques remontent dans l'écran (y = ${Math.round(topOff)} px)`);
+    await page.tap(".mic-zoom");
+    await page.waitForSelector(".zoom");
+    check((await page.$("[data-testid=zoom-read]")) === null && (await page.$("[data-testid=beat]")) === null, "écran zoom sans mesure automatique ni diode");
+    await page.tap(".zoom-memo");
+    await page.waitForFunction(() => /Démarrez le micro/.test(document.querySelector("[data-testid=zoom-ref]").textContent), null, { timeout: 2000 });
+    check(true, "micro coupé : « Mémoriser ce son » explique quoi faire");
+    await page.tap(".zoom-back");
+    await page.tap(".auto-off .pill");
+    check((await page.$(".zone")) !== null && (await page.$("[data-testid=auto-off]")) === null, "« Activer la mesure auto » rétablit la mesure complète");
+    check(await page.$eval(".settings input[type=checkbox]", (c) => c.checked), "réglage « Mesure automatique » coché");
+
 
     check(errors.length === 0, `aucune erreur JS (${errors.join(" | ")})`);
   } finally {

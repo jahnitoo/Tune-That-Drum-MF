@@ -31,6 +31,8 @@ src/dsp/          module pur, sans DOM, testé
   cycle.ts        cycle autonome : fenêtre glissante, valeur figée 3 s, purge
   combine.ts      harmoniques combinées : écart médian des harmoniques détectées
   tempo.ts        rythme de frappe conseillé (diode)
+  reference.ts    max figé, référence perso (bosse H1, pic H2, forme)
+  viewband.ts     zoom en fréquence et graduations
   pipeline.ts     flux d'échantillons → filtres → coups analysés
   ranges.ts       plage de recherche et coupures de filtre par fût, mode, harmonique
   cents.ts        cents, noms de notes

@@ -38,7 +38,7 @@ export class Engine {
 
       // Affichage seulement : spectrogramme. Jamais utilisé pour la mesure.
       const analyser = ctx.createAnalyser();
-      analyser.fftSize = 8192;
+      analyser.fftSize = 16384; // cases de 2,9 Hz (au lieu de 5,9) : bosses graves plus lisibles, surtout en zoom
       analyser.smoothingTimeConstant = 0;
       analyser.minDecibels = -110;
       analyser.maxDecibels = -20;
