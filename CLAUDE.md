@@ -4,6 +4,19 @@ Web app perso d'accordage de batterie (type Tune-Bot). Un seul utilisateur, Chro
 
 Projet frère et référence de look and feel / code micro / mobile : https://github.com/jahnitoo/octavia (Holy Pitch!). Réutiliser ses solutions plutôt que les réinventer.
 
+## Expérience partagée
+Mes applications partagent un document d'expérience commun : « XP pour création d'application digitale », https://claude.ai/artifact/SDq6oKBZjYrccqHAzviH3i . C'est un document Claude Docs : le lire et le modifier avec les outils Claude Docs (`read` / `update`), jamais par un téléchargement web ni WebFetch.
+- **Début de chaque session** : lire ce document EN ENTIER, en particulier son « Mode d'emploi », avant de proposer quoi que ce soit.
+- **Fin de chaque livraison, ou quand l'utilisateur dit « capitalise »** : y ajouter ce qui a été appris, en suivant son Mode d'emploi :
+  - ajouter sans rien effacer ni réécrire (une information devenue fausse se corrige par une ligne datée qui la remplace) ;
+  - dans la bonne section, préfixé par [Tune That Drum] ;
+  - seulement ce qui servira à une autre app : une décision, un pattern réutilisable, un piège (problème, cause, solution), un chiffre mesuré. Pas de récit de session ;
+  - mettre à jour la fiche de l'app dans « Portefeuille » (statut, version, adresse) et ajouter une ligne en haut du « Journal des contributions ».
+- **Relire le document juste avant d'écrire** : une autre session a pu le modifier (lecture `view` avec `sinceRev` = dernière révision connue).
+- **Aucun secret dans le document** : ni mot de passe, ni clé d'API, ni jeton.
+- Si les outils Claude Docs ne sont pas disponibles dans la session : le dire à l'utilisateur et lui donner le texte à ajouter, section par section, prêt à coller.
+- Dernière capitalisation : 18/12/2026, jusqu'à la v0.8.0 incluse (révision 16 du document).
+
 ## Stack
 - Vite + React 18 + TypeScript strict. Canvas 2D pour spectrogramme et cents-mètre (pas de lib de charting).
 - Vitest (DSP), Playwright Chrome headless (UI, viewport 412 × 780).
